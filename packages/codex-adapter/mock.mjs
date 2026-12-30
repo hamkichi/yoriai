@@ -113,7 +113,9 @@ export function createMockTurns({
           received = true;
           queueMicrotask(() => settle(events));
         }
-        try { handle = startMock(turn, receive); }
+        try { handle = startMock(turn, receive, () =>
+          active.has(job.id) && preflight(readState) === revision && offer.expiresAt > now() &&
+          offer.digest === binding(job, revision, offer.expiresAt)); }
         catch { settle(); }
         return true;
       };

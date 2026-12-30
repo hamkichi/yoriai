@@ -43,6 +43,7 @@
 - Hubは**コンテナ（Docker）前提**で作り、置き場所を後から選べるようにする
 - ホスティング: 無料が最善、次善はローカルコンテナ。第一候補Oracle Cloud Always Free VM、代替Cloudflare Workers + Durable Objects。最終決定はSprint 3。いずれも未契約・未検証の候補で、追加料金が発生しない条件を実設定で確認するまで登録・設定しない。公式ホスティングは提供しない
 - Sprint 1dの試用版はネイティブNodeで起動するローカルMockプレビュー。Dockerはdigest固定と構成確認のみで実Compose未検証。既存AIアカウント招待・実Codex transportは未実装で、Mock合格と実接続を区別する。
+- Sprint 2aは公式app-serverの限定JSONL transportを合成peerで試験する。Hub・通常起動には配線しない。実アカウント、実プロンプト、追加費用、OAuth資格保持を有効にしない。実機はSprint 2bで別途所有者判断。
 - Sprint 1本命機能の受入基準: 自分のローカルHubの部屋でCodexが明示メンションに応答し、停止とエラー表示ができる
 
 ## デザイン（AI Slop回避）
