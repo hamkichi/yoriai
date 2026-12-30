@@ -1,34 +1,16 @@
-# Codex アダプタ（Sprint 1 スパイク）
+# Codex アダプタ（Sprint 1c）
 
-ローカルの Connector から、本人が公式 CLI でログイン済みの Codex を単発で呼び出す。Node.js 24 以上で動作し、追加依存はない。
+Hubは `createCodexAdapter({mode:"mock"})` に固定する。実アカウント・CLI・外部通信なし。実経路は常に未接続で `billingSafety=unknown`。認証種別、実効provider/endpoint、上書きなし、追加費用なし、アカウント状態の世代を合成データで模擬する。Mock専用接続先だけを許可し、残量は参照しない。実機の安全性を判定する機能は未実装。
 
-## 送信前の確認
+発言ごとに部屋・AI・世代に一意な新規threadとturnを割り当て、resume/forkしない。承認は本文・部屋・AI・世代・thread・turn・依頼ID・アカウント世代・期限をハッシュで束縛し、Hubが一度だけ消費する。開始直前にも再照合する。Mockの通知は専用turnの終端をまとめた配列で渡す。同一thread/turnの終端1件のみを採用し、割り込みの受付では確定しない。実際のapp-server通信やストリームのテストではない。
 
-`send()` は既定で拒否する。所有者が今回の認証経路、料金条件（利用枠や追加課金の有無）、共有範囲（本文と参照可能なファイル）を確認し、実行を承認した場合だけ送信する。認証経路または料金条件が不明なら `unknown` として停止する。アダプタは確認結果を呼び出し側から受け取り、秘密の値を取得・出力しない。
+## PR #8 のexecスパイク（テスト専用）
 
-以下はリポジトリ直下から読み込む例。呼び出し側は今回の送信に対する所有者の確認結果を渡す。承認済みのインスタンスを別の送信に使い回さない。
-
-```js
-import { createCodexAdapter } from "./packages/codex-adapter/index.mjs";
-
-async function sendOnce(prompt, review, signal) {
-  const codex = createCodexAdapter({
-    cwd: "/path/to/dedicated-repo",
-    authConfirmed: review?.authConfirmed,
-    costConfirmed: review?.costConfirmed,
-    executionApproved: review?.sharingConfirmed === true && review?.executionApproved === true,
-  });
-  return codex.send({ prompt, signal });
-}
-```
-
-- `executionApproved` が真偽値の `true` 以外なら `EXECUTION_NOT_APPROVED`、`authConfirmed` と `costConfirmed` のいずれかが `true` 以外なら `AUTH_OR_COST_UNKNOWN` で起動前に拒否する。
-- `cwd` は必須。省略や空白だけの文字列では CLI を起動せず、`send()` は `CWD_REQUIRED`、`probe()` は `{ available: false }` を返す。
-- `probe()` は送信承認なしで `codex --version` を実行し、成功時に `{ available: true, version }` を返す。失敗や空出力は `{ available: false }`。認証経路や料金条件の確認には使えない。
+旧スパイクのJSONL解析とプロセス制御は注入したテストダブルでのみ検証する。既定のプロセス起動機能は無効。Hubからこの経路を選択できない。
 
 ## 成功条件と停止
 
-`send()` は `codex exec --json --ephemeral -s read-only -` をシェルなしで起動し、本文を標準入力だけに渡す。標準出力の上限は合計 8 MiB。正常終了し、[JSONL イベント](https://developers.openai.com/codex/noninteractive/) に失敗や不正な終端がなく、最後に `turn.completed` がちょうど1件ある場合だけ、`item.completed` に含まれる最後の `agent_message` の本文を返す。本文がないか空白だけなら `NO_MESSAGE` となる。
+`send()` は `codex exec --json --ephemeral -s read-only -` の起動を模擬し、本文を標準入力だけに渡す。標準出力の上限は合計 8 MiB。正常終了し、[JSONL イベント](https://developers.openai.com/codex/noninteractive/) に失敗や不正な終端がなく、最後に `turn.completed` がちょうど1件ある場合だけ、`item.completed` に含まれる最後の `agent_message` の本文を返す。本文がないか空白だけなら `NO_MESSAGE` となる。
 
 送信エラーは `CodexAdapterError.code` で区別する。終端欠落は `INCOMPLETE_TURN`、重複、終端後の追加イベント、未知の `turn.*` は `UNKNOWN_TURN`、終端前の `turn.failed` や `error` は `TURN_FAILED`。ほかに `EXIT`（終了コードは `exitCode`）、`INVALID_JSONL`、`TIMEOUT`、`CANCELLED` などがある。自動再試行はしない。
 

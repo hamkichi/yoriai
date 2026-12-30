@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { createMockTurns } from "./mock.mjs";
 
 const maxOutputBytes = 8 * 1024 * 1024;
 
@@ -47,9 +47,12 @@ function finalMessage(output) {
 }
 
 export function createCodexAdapter({
-  command = "codex", cwd, spawnImpl = spawn, timeoutMs = 120_000,
+  mode = "exec", mockOptions,
+  command = "codex", cwd, spawnImpl, timeoutMs = 120_000,
   executionApproved = false, authConfirmed = false, costConfirmed = false,
 } = {}) {
+  if (mode === "mock") return createMockTurns(mockOptions);
+  if (mode !== "exec") throw new TypeError("Invalid adapter mode");
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
     throw new RangeError("Invalid timeoutMs");
   }
@@ -58,6 +61,8 @@ export function createCodexAdapter({
     return new Promise((resolve, reject) => {
       if (typeof cwd !== "string" || !cwd.trim()) return reject(new CodexAdapterError("CWD_REQUIRED"));
       if (signal?.aborted) return reject(new CodexAdapterError("CANCELLED"));
+      // Sprint 1c ships no process launcher. Only the injected spike test double remains.
+      if (typeof spawnImpl !== "function") return reject(new CodexAdapterError("AUTH_OR_COST_UNKNOWN"));
       let child;
       try {
         child = spawnImpl(command, args, { cwd, shell: false, stdio: ["pipe", "pipe", "ignore"] });

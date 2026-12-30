@@ -1,5 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
+import { closeSync, lstatSync, openSync } from "node:fs";
+import { codexJobs, jobsSchema } from "./codex.mjs";
 import { route } from "../../packages/router/index.mjs";
 
 export class HubError extends Error {
@@ -12,7 +14,7 @@ function validate(object, keys) {
       Object.keys(object).length !== keys.length || !keys.every(k => Object.hasOwn(object, k))) reject(400,"invalid_input");
   if (typeof object.requestId !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(object.requestId)) reject(400,"invalid_request_id");
 }
-const mocks = [["writer","設計係 (Mock)"],["reviewer","レビュー係 (Mock)"]];
+const mocks = [["writer","設計係 (Mock)"],["reviewer","レビュー係 (Mock)"],["codex","Codex (Mock)"]];
 function membersOf(roomId) {
   return [{id:"owner",name:"あなた",kind:"human",roomId,active:true},
     ...mocks.map(([role,name])=>({id:roomId+":"+role,name,role,kind:"agent",ownerId:"owner",roomId,active:true}))];
@@ -28,8 +30,49 @@ const schema = `
     canonical TEXT NOT NULL, firstSeq INTEGER NOT NULL, lastSeq INTEGER NOT NULL,
     PRIMARY KEY(roomId,requestId)) STRICT;
 `;
-export function openStore(path) {
-  const db = new DatabaseSync(path);
+// Single ownership of the data file, taken before the database is opened:
+// startup recovery (running/stopping -> unknown) and schema migration must
+// never run while another Hub process is alive on the same data, or a failed
+// second start would destroy the first process's live jobs. Ownership is a
+// write transaction held open on a dedicated lock database for the Hub's
+// whole lifetime: SQLite/OS file locking releases it when the process exits
+// (including a forced kill), so there is no stale-lock reclaim race. The lock
+// database itself is never deleted. Local filesystem only.
+function acquireOwnership(path) {
+  if (path === ":memory:") return () => {};
+  const lock = path + ".lock.sqlite";
+  // Pre-create with owner-only permissions; an existing entry is inspected
+  // below and never followed blindly.
+  try { closeSync(openSync(lock, "wx", 0o600)); }
+  catch (error) { if (error.code !== "EEXIST") throw error; }
+  const stat = lstatSync(lock);
+  if (!stat.isFile() || (process.platform !== "win32" &&
+      ((stat.mode & 0o077) !== 0 || stat.uid !== process.getuid())))
+    throw new Error("hub_already_running");
+  const db = new DatabaseSync(lock);
+  try {
+    db.exec("PRAGMA busy_timeout=0; PRAGMA journal_mode=DELETE");
+    db.exec("CREATE TABLE IF NOT EXISTS owner(pid INTEGER) STRICT");
+    db.exec("BEGIN IMMEDIATE");
+  } catch (error) {
+    try { db.close(); } catch {}
+    if (/busy|locked/i.test(error.message)) throw new Error("hub_already_running");
+    throw error;
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    try { db.exec("ROLLBACK"); } catch {}
+    try { db.close(); } catch {}
+  };
+}
+export function openStore(path, mockOptions) {
+  const release = acquireOwnership(path);
+  let db;
+  try {
+    db = new DatabaseSync(path);
+  } catch (error) { release(); throw error; }
   function tx(fn) {
     db.exec("BEGIN IMMEDIATE");
     try { const result=fn(); db.exec("COMMIT"); return result; }
@@ -40,20 +83,30 @@ export function openStore(path) {
     tx(()=>{
       const { application_id:id }=db.prepare("PRAGMA application_id").get();
       const { user_version:version }=db.prepare("PRAGMA user_version").get();
-      if (id===appId && version===1) return;
-      if (id || version || db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) throw new Error("unsupported_database");
-      db.exec(schema);
-      db.exec("PRAGMA application_id="+appId+"; PRAGMA user_version=1");
+      if (id===appId && (version===1 || version===2)) {
+        if (version===1) db.exec(jobsSchema);
+      } else {
+        if (id || version || db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) throw new Error("unsupported_database");
+        db.exec(schema + jobsSchema);
+        db.exec("PRAGMA application_id="+appId);
+      }
+      db.exec("UPDATE codex_jobs SET status='unknown' WHERE status IN ('running','stopping')");
     });
     db.exec("PRAGMA journal_mode=WAL");
-  } catch(error) { db.close(); throw error; }
+  } catch(error) { db.close(); release(); throw error; }
 
   const getRoom = db.prepare("SELECT id,name,createdAt FROM rooms WHERE id=?");
   function requireRoom(id) { return getRoom.get(id) ?? reject(404,"room_not_found"); }
   const range = db.prepare("SELECT * FROM messages WHERE roomId=? AND seq BETWEEN ? AND ? ORDER BY seq");
-  const deserialize = row => ({...row,targets:JSON.parse(row.targets)});
+  const codex = codexJobs(db,tx,reject,mockOptions);
+  function deserialize(row) {
+    const message={...row,targets:JSON.parse(row.targets)};
+    if (message.targets.includes(row.roomId+":codex")) message.job=codex.describe(row.roomId,row.id);
+    return message;
+  }
   return {
-    close:()=>db.close(),
+    close(){ codex.close(); if (db.isOpen) db.close(); release(); },
+    act:(...args)=>codex.act(...args),
     rooms:()=>db.prepare("SELECT id,name,createdAt FROM rooms ORDER BY rowid").all(),
     createRoom(input) {
       validate(input,["requestId","name"]);
@@ -96,12 +149,16 @@ export function openStore(path) {
         const jobs=route({kind:"human_message",targets,senderId:"owner",requesterId:"owner",roomId:id,depth:0,remaining:8},members);
         if(jobs.length!==targets.length||jobs.some(j=>j.status!=="queued")) reject(403,"target_not_allowed");
         let seq=db.prepare("SELECT COALESCE(MAX(seq),0) AS n FROM messages WHERE roomId=?").get(id).n;
-        if(seq+1+jobs.length>10_000) reject(429,"message_limit");
+        if(seq+1+jobs.length+Number(codex.pending(id))>10_000) reject(429,"message_limit");
         const first=seq+1, human=randomUUID(), now=new Date().toISOString();
         const insert=db.prepare("INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?)");
         insert.run(id,++seq,human,"owner","human",text,JSON.stringify(targets),null,now);
         for(const {agentId} of jobs) {
           const agent=members.find(m=>m.id===agentId);
+          if (agent.role==="codex") {
+            codex.enqueue(id,human,agentId);
+            continue;
+          }
           insert.run(id,++seq,randomUUID(),agentId,"mock",agent.name+" が依頼を受け取りました。","[]",human,now);
         }
         db.prepare("INSERT INTO requests VALUES(?,?,?,?,?)").run(id,input.requestId,canonical,first,seq);

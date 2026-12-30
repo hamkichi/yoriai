@@ -10,6 +10,7 @@ WORKDIR /app
 RUN install -d -m 0700 -o node -g node /app/data/hub && touch /etc/yoriai-container
 COPY apps/hub/ ./apps/hub/
 COPY packages/router/ ./packages/router/
+COPY packages/codex-adapter/ ./packages/codex-adapter/
 COPY --from=web /build/dist/web/ ./dist/web/
 USER node
 EXPOSE 4318

@@ -23,3 +23,7 @@ apps/web/public/*
 packages/*
 !packages/router/
 !packages/router/index.mjs
+!packages/codex-adapter/
+packages/codex-adapter/*
+!packages/codex-adapter/index.mjs
+!packages/codex-adapter/mock.mjs
