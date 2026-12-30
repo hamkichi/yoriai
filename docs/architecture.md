@@ -12,10 +12,10 @@ flowchart LR
   F --> A["招待者の公式AI"]
 ```
 
-HubはAIを持たない。ローカル認証済みランタイムをConnectorが操作し、Hubは会話、アクセス権限、ルーティング、キューを管理する。実装の本線はTypeScript・Node.js・Fastify・SQLite・WebSocket、WebはReact/Vite/PWAを候補にする。現時点の依存ゼロのMockは機能を独立検証するための試作であり、この技術選定を確定するものではない。
+HubはAIを持たない。ローカル認証済みランタイムをConnectorが操作し、Hubは会話、アクセス権限、ルーティング、キューを管理する。Sprint 1aでは専用のNode.js 24 LTS、組み込みHTTP・SQLiteを使い、サーバーの外部依存とセットアップ手順を増やさない。型とHTTP契約は [ローカルHub API](local-hub.md) に固定する。WebはReact/Vite/PWA、Radix Primitives・CSS Modules・Lucideを採用し、[生成りと藍](design.md)に従う（実装はSprint 1b）。WebSocketや実Connectorはこのスライスに含めない。
 
 ## 配置
-利用者自身がPC/VMにHubをセルフホストする方式を本線とし、公式ホスティングを提供しない。初期はloopbackのみ。遠隔アクセスは将来、所有者が非公開HTTPS/VPNを選び認証・認可検証を終えてから。外部のAI端末も各所有者のConnectorがHubへアウトバウンド接続し、資格情報をHubに移さない。Hubや端末が停止している間は実行不可。[ADR 0001](adr/0001-self-hosted-hub.md)
+ローカルDockerコンテナで開始し、ネイティブNodeでも同じエントリーポイントを使う。SQLiteは専用volumeに保持する。将来の利用者自身のPC/VMへの配置を想定し、公式ホスティングを提供しない。初期はloopbackのみ。遠隔アクセスは将来、所有者が非公開HTTPS/VPNを選び認証・認可検証を終えてから。外部のAI端末も各所有者のConnectorがHubへアウトバウンド接続し、資格情報をHubに移さない。Hubや端末が停止している間は実行不可。[ADR 0001](adr/0001-self-hosted-hub.md)
 
 ## データモデル予定
 users / devices / rooms / room_members / agents / agent_sessions /

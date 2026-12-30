@@ -1,0 +1,10 @@
+*
+!Dockerfile
+!apps/
+apps/*
+!apps/hub/
+!apps/hub/*.mjs
+!packages/
+packages/*
+!packages/router/
+!packages/router/index.mjs

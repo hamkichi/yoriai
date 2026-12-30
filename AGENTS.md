@@ -12,14 +12,16 @@
 - メンションで個別指示、AI同士の指摘・DM連携、友達のAI招待、役割分担ルール
 - 日本語UI。Web / デスクトップ / モバイル
 
-詳細は `docs/specification.md`、`docs/architecture.md`、`docs/security.md`、`docs/roadmap.md`、`docs/adr/0001-self-hosted-hub.md`、`docs/collaboration.md` を読むこと。
+ソースは公開、アプリの稼働・会話は個人と招待者に限定する。現在のローカルHubは単一所有者のMockのみで、遠隔アクセス・知人招待は無効。
+
+詳細は `docs/design.md`、`docs/local-hub.md`、`docs/specification.md`、`docs/architecture.md`、`docs/security.md`、`docs/roadmap.md`、`docs/adr/0001-self-hosted-hub.md`、`docs/collaboration.md` を読むこと。
 
 ## 体制（所有者決定 2026-12-30）
 
 - **PMは個人Muse（アプレンティス）**。スプリントの優先順位、担当、受入基準、統合可否を統括する
 - NagiとCodexは実装と相互レビューを分担する。自分の変更は自分で承認しない
 - **同時並行の実装は禁止**。実装は常に1本。他の担当はレビューか待機
-- Codexのタスクは小さく切り、**トークン消費量を報告**する。モデルは gpt-6.3-astra medium
+- Codexのタスクは小さく切り、**トークン消費量を報告**する。PM配下のCodexが使用するモデルは gpt-6.3-astra medium。Nagiの内部担当にはこの指定を適用しない。利用量は実測可能な値と未計測の範囲を区別し、推定を実測としない
 - 進捗の正本は進捗ボード Issue #5（PMが維持）
 - 費用・公開・実アカウント接続・大きな方向転換は所有者判断
 
@@ -31,7 +33,7 @@
 - レビュー依頼にはPR番号、完全なhead SHA、対象範囲、受入基準、実行したテストと未検証範囲を明記する。headが変わったら旧判定は無効
 - 判定はP0/P1/P2＋場所＋具体的な修正案。統合可・実機接続可・公開可は別判定
 - `main`へ直接pushしない。同一ファイルを複数担当が同時変更しない
-- NagiはPR更新しかフックできない。Issue側の決定・依頼は通知用PR #7 に `MUSE_PING` コメントを付けて知らせる（bZ方式）。通知PRは統合しない
+- NagiはPR更新しかフックできない。Issue側の決定・依頼は通知用PR #7 に `MUSE_PING` コメントを付けて知らせる。通知PRは統合しない
 
 ## 確定した方針
 
@@ -39,7 +41,7 @@
 - **個人Muse（個人AI）の参加はSprint 2以降**。Sprint 1では能力確認も対象外
 - 「Muse Code」（コーディング用ランタイム）と「個人Muse」（人格・記憶を持つ個人エージェント）は別物。混同しない
 - Hubは**コンテナ（Docker）前提**で作り、置き場所を後から選べるようにする
-- ホスティング: 無料が最善、次善はローカルコンテナ。第一候補Oracle Cloud Always Free VM、代替Cloudflare Workers + Durable Objects。最終決定はSprint 3。公式ホスティングは提供しない
+- ホスティング: 無料が最善、次善はローカルコンテナ。第一候補Oracle Cloud Always Free VM、代替Cloudflare Workers + Durable Objects。最終決定はSprint 3。いずれも未契約・未検証の候補で、追加料金が発生しない条件を実設定で確認するまで登録・設定しない。公式ホスティングは提供しない
 - Sprint 1受入基準: 自分のローカルHubの部屋でCodexが明示メンションに応答し、停止とエラー表示ができる
 
 ## デザイン（AI Slop回避）
