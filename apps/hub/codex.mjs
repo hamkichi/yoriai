@@ -20,6 +20,20 @@ export function codexJobs(db, tx, reject, mockOptions) {
   const lookup = db.prepare(`SELECT j.*, m.text FROM codex_jobs j JOIN messages m
     ON j.id=m.id AND j.roomId=m.roomId WHERE j.roomId=? AND j.id=?`);
   const update = db.prepare("UPDATE codex_jobs SET status=? WHERE id=? AND status IN ('running','stopping')");
+  // Monotonic per-job state version so the UI can tell a newer denial/expiry
+  // from a delayed older snapshot (status rank alone cannot order two
+  // awaiting_owner states). Seeded from wall time so a Hub restart does not
+  // reuse lower versions than a still-open page has seen.
+  const versions = new Map();
+  let lastVersion = Date.now();
+  function versionFor(id, signature) {
+    const seen = versions.get(id);
+    if (seen?.signature === signature) return seen.version;
+    const version = Math.max(Date.now(), lastVersion + 1);
+    lastVersion = version;
+    versions.set(id, {signature, version});
+    return version;
+  }
 
   function finish(job, outcome) {
     tx(() => {
@@ -43,7 +57,9 @@ export function codexJobs(db, tx, reject, mockOptions) {
       const job = lookup.get(room,id);
       if (!job) return undefined;
       const review = job.status === "awaiting_owner" ? adapter.review(job) : undefined;
-      return {id, status:job.status, agentId:job.agentId, ...adapter.probe(), review};
+      const version = versionFor(id, JSON.stringify(
+        [job.status, review?.available ?? null, review?.token ?? null, review?.expiresAt ?? null]));
+      return {id, status:job.status, agentId:job.agentId, version, ...adapter.probe(), review};
     },
     act(room, id, action, input) {
       if (!input || typeof input !== "object" || Array.isArray(input) ||
