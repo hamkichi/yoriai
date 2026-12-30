@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import * as Dialog from "@radix-ui/react-dialog";
 import { AtSign, Check, Hash, Layers, Menu, MessageSquare, Plus, Send, X, RotateCw } from "lucide-react";
-import { addRoom, history, listRooms, members, mergeMessages, send } from "./api.mjs";
+import { jobAction, addRoom, history, listRooms, members, mergeMessages, send } from "./api.mjs";
 import "./tokens.css";
 import s from "./ui.module.css";
 
@@ -81,6 +81,58 @@ function App() {
     </div></div>;
 }
 
+const jobLabels = {
+  awaiting_owner:"未承認", running:"応答中", stopping:"停止を要求しました。終了を確認中…",
+  cancelled:"取り消し・停止済み", failed:"応答に失敗しました。",
+  unknown:"結果は未確定です。自動再送しません。", completed:"応答済み",
+};
+
+function Job({message, onUpdate}) {
+  const {job, roomId, seq} = message;
+  const [busy,setBusy]=useState(false), [warning,setWarning]=useState("");
+  const [check,setCheck]=useState(0);
+  const waiting=job.status==="awaiting_owner", running=job.status==="running";
+  useEffect(()=>{
+    if (busy || (!check && !running && job.status!=="stopping")) return;
+    const ctrl=new AbortController();
+    let timer;
+    async function refresh() {
+      try {
+        const rows=await history(roomId,ctrl.signal,seq-1);
+        if(ctrl.signal.aborted)return;
+        onUpdate(prev=>mergeMessages(prev,rows));
+        setCheck(0);
+        if(["running","stopping"].includes(rows[0]?.job?.status))
+          timer=setTimeout(refresh,400);
+      } catch {
+        if(!ctrl.signal.aborted) setWarning("Hubに接続できず、結果は未確定です。");
+      }
+    }
+    timer=setTimeout(refresh,check?0:400);
+    return ()=>{ctrl.abort();clearTimeout(timer);};
+  },[busy,check,running,job.status,roomId,seq,onUpdate]);
+  async function act(action) {
+    setBusy(true);setWarning("");
+    try {
+      await jobAction(roomId,job.id,action,action==="approve"?{token:job.review.token}:{});
+    } catch(e) {
+      setWarning(e.unknown?"操作結果は未確定です。履歴を確認してください。":"状態または承認期限が変わりました。最新の依頼を確認してください。");
+    } finally {setBusy(false);setCheck(n=>n+1);}
+  }
+  return <div className={s.job}>
+    <div role="status" className={["unknown","failed"].includes(job.status)?s.alert:s.status}>
+      Codex (Mock)・{jobLabels[job.status]}
+      {waiting && (job.review.available
+        ? "（この本文のみ・"+new Date(job.review.expiresAt).toLocaleTimeString("ja-JP")+"まで）"
+        : "・安全性を確認できないため実行できません。")}
+    </div>
+    {warning&&<div role="alert" className={s.alert}>{warning}
+      <button onClick={()=>{setWarning("");setCheck(n=>n+1);}}>状態を確認</button></div>}
+    {waiting&&job.review.available&&<button disabled={busy||!!check} onClick={()=>act("approve")}>今回だけ承認</button>}
+    {(waiting||running)&&<button disabled={busy||!!check} onClick={()=>act("cancel")}>{waiting?"取り消す":"停止"}</button>}
+  </div>;
+}
+
 function Conversation({room,setLocked}) {
   const [people,setPeople]=useState([]), [log,setLog]=useState([]), [reload,setReload]=useState(0);
   const [ready,setReady]=useState(false), [loadError,setLoadError]=useState("");
@@ -100,7 +152,7 @@ function Conversation({room,setLocked}) {
     }).catch(e=>{if(!ctrl.signal.aborted)setLoadError(e.message);});
     return ()=>ctrl.abort();
   },[room.id,reload]);
-  useEffect(()=>{if(pane.current)pane.current.scrollTop=pane.current.scrollHeight;},[log]);
+  useEffect(()=>{if(pane.current)pane.current.scrollTop=pane.current.scrollHeight;},[log.length]);
   useEffect(()=>{if(pick&&!typing.current)choices.current?.focus();},[pick]);
   function openPicker(fromTyping=false){if(!lock && candidates.length){typing.current=fromTyping;setIndex(0);setPick(true);}}
   async function submit() {
@@ -124,7 +176,7 @@ function Conversation({room,setLocked}) {
         <p>自分だけのメモも、参加者への相談もここに。<br/>返信がほしい相手は「宛先」で選べます。</p></div>
     :<ol className={s.messages}>{log.map(m=><li key={m.id} className={m.kind==="human"?s.mine:s.theirs}>
       <div className={s.byline}><strong>{names[m.senderId]??"参加者"}</strong><time dateTime={m.createdAt} title={new Date(m.createdAt).toLocaleString("ja-JP")}>{new Date(m.createdAt).toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"})}</time></div>
-      <div className={s.bubble}>{m.targets.length>0&&<div className={s.to}>{m.targets.map(t=>"@"+(names[t]??"参加者")).join("、")}</div>}{m.text}</div></li>)}</ol>}
+      <div className={s.bubble}>{m.targets.length>0&&<div className={s.to}>{m.targets.map(t=>"@"+(names[t]??"参加者")).join("、")}</div>}{m.text}</div>{m.job&&<Job message={m} onUpdate={setLog}/>}</li>)}</ol>}
     </section><section className={s.composer} aria-label="発言を書く">
       <div className={s.tools}><button ref={openButton} aria-haspopup="listbox" aria-expanded={pick} onClick={()=>openPicker()} disabled={!ready||lock||!candidates.length}><Icon as={AtSign}/>宛先</button>
         {targets.map(t=><button key={t} disabled={lock} className={s.chip} aria-label={names[t]+"を宛先から外す"} onClick={()=>setTargets(targets.filter(v=>v!==t))}><Icon as={Check}/>{names[t]}<Icon as={X}/></button>)}
@@ -150,7 +202,7 @@ function Conversation({room,setLocked}) {
         <button className={s.primary} disabled={!ready||!text.trim()||lock} onClick={submit}><Icon as={Send}/>{phase==="sending"?"送信中…":"送信"}</button></div>
       {error&&<div role="alert" className={s.alert}>{error} {phase==="unknown"&&<button onClick={submit}><Icon as={RotateCw}/>同じ内容で確認</button>}
         {phase==="unknown"&&<button onClick={()=>{pending.current=null;setPhase("edit");setText("");setTargets([]);setError("");setLocked(false);setReload(n=>n+1);}}>再送せず履歴を見る</button>}</div>}
-      <div className={s.status} role="status">{note||"Mockのみ・即時応答（実AIの停止は未対応）"}</div>
+      <div className={s.status} role="status">{note&&<span>{note}</span>} 実Codexは未接続・Mockのみ</div>
     </section></>;
 }
 createRoot(document.getElementById("root")).render(<App/>);
