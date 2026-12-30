@@ -66,6 +66,27 @@ test("no partial fixture can advance; no raw evidence leaves the evaluator", () 
   assert.ok(!JSON.stringify(r).includes("sensitive-synthetic-marker"));
 });
 
+const serialized = JSON.stringify(fixture);
+const duplicates = [
+  '{"creditSpend":"possible",'+serialized.slice(1),
+  serialized.slice(0,-1)+',"creditSpend":"possible"}',
+  '{"creditSpend":"blocked",'+serialized.slice(1),
+  '{"credit\\u0053pend":"possible",'+serialized.slice(1),
+  serialized.slice(0,-1)+',"credit\\u0053pend":"blocked"}',
+  '{"observation":"disconnected",'+serialized.slice(1),
+];
+test("duplicate decoded names are unknown, regardless of order or value", () => {
+  for (const input of duplicates) {
+    assert.equal(diagnoseSynthetic(input).state,"unknown");
+    assert.equal(diagnoseSynthetic(input).maySend,false);
+  }
+});
+test("valid JSON spacing, escaped names and quoted punctuation are not duplicates", () => {
+  const escaped=JSON.stringify({...fixture,approvalPolicy:'demo:"\\":,'},null,2)
+    .replace('"creditSpend"', '"credit\\u0053pend"');
+  assert.equal(diagnoseSynthetic(escaped).state,"awaitingOwner");
+});
+
 test("diagnostic entry point performs no I/O or retry, even on a complete fixture", () => {
   // Use the shipped pure function in a fresh realm: there is no module loader, transport or Hub.
   // Probes would count a process/network/transport/scheduler call even if code swallowed its error.
@@ -78,7 +99,7 @@ test("diagnostic entry point performs no I/O or retry, even on a complete fixtur
     setTimeout:trap("retry"), setInterval:trap("retry"), queueMicrotask:trap("retry"),
   },{codeGeneration:{strings:false,wasm:false}});
   const fn=vm.runInContext(source.replace("export function diagnoseSynthetic","function diagnoseSynthetic")+"\ndiagnoseSynthetic",box);
-  for (const input of [undefined,JSON.stringify(fixture),...cases.map(([,change])=>JSON.stringify({...fixture,...change}))]) {
+  for (const input of [undefined,JSON.stringify(fixture),...duplicates,...cases.map(([,change])=>JSON.stringify({...fixture,...change}))]) {
     assert.equal(fn(input).maySend,false);
     assert.deepEqual(calls,{spawn:0,start:0,retry:0});
   }

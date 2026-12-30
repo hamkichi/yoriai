@@ -25,6 +25,14 @@ const EXPECT = Object.freeze({
 const BILLING = new Set(["creditSpend", "autoReload", "nextTurnCost"]);
 const HINTS = new Set(["requiresOpenaiAuth", "rateLimitRemaining", "approvalPolicy"]);
 
+// JSON.parse has already validated syntax. In a flat object, each colon outside a
+// quoted string denotes one member; Object.keys counts each decoded name only once.
+function uniqueScalarMembers(json, obj) {
+  if (Object.values(obj).some(value => value !== null && typeof value === "object")) return false;
+  const structural = json.replace(/"(?:[^"\\]|\\.)*"/gu, "");
+  return structural.split(":").length - 1 === Object.keys(obj).length;
+}
+
 // Diagnostic fixtures are bounded JSON text, not paths, callbacks, live settings or account replies.
 // No subprocess/network/timer/storage imports. Every result, including awaitingOwner, forbids sending.
 export function diagnoseSynthetic(json) {
@@ -32,7 +40,7 @@ export function diagnoseSynthetic(json) {
   if (typeof json !== "string" || json.length > 4096) return outcome("unknown", "billingUnknown");
   let f;
   try { f = JSON.parse(json); } catch { return outcome("unknown", "billingUnknown"); }
-  if (!f || typeof f !== "object" || Array.isArray(f) ||
+  if (!f || typeof f !== "object" || Array.isArray(f) || !uniqueScalarMembers(json,f) ||
       !Object.hasOwn(f, "kind") || f.kind !== "yoriai-synthetic" ||
       !Object.hasOwn(f, "observation") || f.observation !== "consistent" ||
       Object.keys(f).some(k => !Object.hasOwn(EXPECT,k) && !HINTS.has(k) && k !== "kind" && k !== "observation")) {
