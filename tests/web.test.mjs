@@ -44,9 +44,16 @@ test("stale history responses never move a job backwards",()=>{
   const denied=version=>({id:"m",seq:1,job:{id:"j",status:"awaiting_owner",version,review:{available:false}}});
   const live=version=>({id:"m",seq:1,job:{id:"j",status:"awaiting_owner",version,
     review:{available:true,token:"t",expiresAt:9999}}});
-  assert.equal(mergeMessages([live(1)],[denied(2)])[0].job.review.available,false);
+  assert.equal(mergeMessages([live([1,1])],[denied([1,2])])[0].job.review.available,false);
   // ...and a delayed older denial must not kill a newer live offer.
-  assert.equal(mergeMessages([live(2)],[denied(1)])[0].job.review.available,true);
+  assert.equal(mergeMessages([live([1,2])],[denied([1,1])])[0].job.review.available,true);
+  // Across a Hub restart the epoch dominates: a recovered unknown from the
+  // new epoch wins over a delayed pre-restart running snapshot, however far
+  // the old sequence had advanced (many jobs read, or a rolled-back clock).
+  const running=version=>({id:"m",seq:1,job:{id:"j",status:"running",version}});
+  const unknown=version=>({id:"m",seq:1,job:{id:"j",status:"unknown",version}});
+  assert.equal(mergeMessages([running([1,500])],[unknown([2,1])])[0].job.status,"unknown");
+  assert.equal(mergeMessages([unknown([2,1])],[running([1,500])])[0].job.status,"unknown");
 });
 test("existing unsafe data modes and symlinks fail closed",{skip:process.platform==="win32"},()=>temporary(root=>{
   prepareDirectory(root);
