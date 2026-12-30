@@ -13,8 +13,17 @@ while(args.length) {
 }
 process.umask(0o077);
 const root=resolve(dir);
-prepareDirectory(root);
-const store=openStore(join(root,"hub.sqlite")),server=createHubServer(store);
+let store;
+try {
+  prepareDirectory(root);
+  store=openStore(join(root,"hub.sqlite"));
+} catch(error) {
+  console.error(error.message==="hub_already_running"
+    ? "Hubはすでに起動しています。同じ保存先では二重起動できません（既存のHubとデータはそのままです）。"
+    : "Hubの起動に失敗しました: "+error.message);
+  process.exit(1);
+}
+const server=createHubServer(store);
 server.once("error",()=>{store.close();console.error("Hubの起動に失敗しました。");process.exitCode=1;});
 server.listen(4318,bind,()=>console.log("YORIAI Hub (local mock): http://127.0.0.1:4318/"));
 let closing=false;
