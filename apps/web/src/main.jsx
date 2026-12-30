@@ -102,7 +102,12 @@ function Job({message, onUpdate}) {
         if(ctrl.signal.aborted)return;
         onUpdate(prev=>mergeMessages(prev,rows));
         setCheck(0);
-        if(["running","stopping"].includes(rows[0]?.job?.status))
+        // Keep polling while this job is known active, even if this response
+        // was a stale snapshot from before it started; only a terminal
+        // status (or a genuinely awaiting one) ends the loop.
+        const status=rows[0]?.job?.status;
+        if(["running","stopping"].includes(status) ||
+            (["running","stopping"].includes(job.status) && status==="awaiting_owner"))
           timer=setTimeout(refresh,400);
       } catch {
         if(!ctrl.signal.aborted) setWarning("Hubに接続できず、結果は未確定です。");
