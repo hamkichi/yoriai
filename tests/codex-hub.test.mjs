@@ -1,7 +1,8 @@
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate, setTimeout } from "node:timers/promises";
@@ -198,4 +199,25 @@ test("expired review or account change needs fresh consent",t=>{
   assert.equal(calls.length,0);
   assert.equal(approve(fresh).status,"running");
   assert.equal(calls.length,1);
+});
+
+test("second open on the same data fails without touching the live job; stale lock recovers",async t=>{
+  const dir=mkdtempSync(join(tmpdir(),"yoriai-lock-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const path=join(dir,"test.sqlite");
+  const {store,calls,send,approve,history}=setup(t,{},path);
+  const job=send();approve(job);
+  assert.equal(history()[0].job.status,"running");
+  // A duplicate start must be refused before any recovery write happens.
+  assert.throws(()=>openStore(path),/hub_already_running/);
+  assert.equal(history()[0].job.status,"running");
+  calls[0].finish([terminal(calls[0])]);
+  await setImmediate();
+  assert.equal(history()[0].job.status,"completed");
+  store.close();
+  // Residue from a forced kill (dead owner pid) must not block the next start.
+  const dead=spawnSync(process.execPath,["-e",""]).pid;
+  writeFileSync(path+".lock",dead+"\n",{mode:0o600});
+  const reopened=openStore(path);
+  reopened.close();
 });
