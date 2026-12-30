@@ -2,7 +2,7 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate, setTimeout } from "node:timers/promises";
@@ -201,7 +201,7 @@ test("expired review or account change needs fresh consent",t=>{
   assert.equal(calls.length,1);
 });
 
-test("second open on the same data fails without touching the live job; stale lock recovers",async t=>{
+test("second open on the same data fails without touching the live job; lock releases on close",async t=>{
   const dir=mkdtempSync(join(tmpdir(),"yoriai-lock-"));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const path=join(dir,"test.sqlite");
@@ -215,9 +215,35 @@ test("second open on the same data fails without touching the live job; stale lo
   await setImmediate();
   assert.equal(history()[0].job.status,"completed");
   store.close();
-  // Residue from a forced kill (dead owner pid) must not block the next start.
-  const dead=spawnSync(process.execPath,["-e",""]).pid;
-  writeFileSync(path+".lock",dead+"\n",{mode:0o600});
+  // The lock database stays behind but its transaction is released, so the
+  // next start (including after a forced kill) is not blocked by residue.
   const reopened=openStore(path);
   reopened.close();
+});
+
+test("concurrent starters on the same data yield exactly one owner",async t=>{
+  const dir=mkdtempSync(join(tmpdir(),"yoriai-race-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const path=join(dir,"test.sqlite");
+  const storeUrl=new URL("../apps/hub/store.mjs",import.meta.url).href;
+  const child=`
+    import { openStore } from ${JSON.stringify(storeUrl)};
+    try {
+      const store=openStore(process.argv[1]);
+      console.log("owner");
+      setTimeout(()=>{ store.close(); }, 400);
+    } catch (error) { console.log(error.message); }`;
+  const results=await Promise.all(Array.from({length:8},()=>new Promise((resolve,reject)=>{
+    const proc=spawn(process.execPath,["--input-type=module","-e",child,path],
+      {stdio:["ignore","pipe","pipe"]});
+    let out="",err="";
+    proc.stdout.on("data",d=>out+=d);
+    proc.stderr.on("data",d=>err+=d);
+    proc.on("error",reject);
+    proc.on("close",()=>resolve(out.trim()||err.trim()));
+  })));
+  assert.equal(results.filter(r=>r==="owner").length,1,results.join(","));
+  assert.equal(results.filter(r=>r==="hub_already_running").length,7,results.join(","));
+  // After the owner exits, ownership is free again.
+  openStore(path).close();
 });
