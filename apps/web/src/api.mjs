@@ -41,6 +41,24 @@ export async function history(room, signal, after = 0) {
     after = page.after;
   }
 }
+// Job state only moves forward. A delayed or out-of-order history response
+// must never resurrect an older status (or an older approval offer) over a
+// newer one the UI has already seen; the first terminal state also stands.
+const jobRank = {awaiting_owner:0, running:1, stopping:2,
+  completed:3, cancelled:3, failed:3, unknown:3};
+function mergeMessage(prev, next) {
+  if (!prev.job || !next.job || prev.job.id !== next.job.id) return next;
+  const before = jobRank[prev.job.status] ?? -1, after = jobRank[next.job.status] ?? -1;
+  if (after < before || (after === before && after === 3 && prev.job.status !== next.job.status))
+    return {...next, job: prev.job};
+  if (prev.job.status === "awaiting_owner" && next.job.status === "awaiting_owner" &&
+      (prev.job.review?.expiresAt ?? -Infinity) > (next.job.review?.expiresAt ?? -Infinity))
+    return {...next, job: {...next.job, review: prev.job.review}};
+  return next;
+}
 export function mergeMessages(list, arrived) {
-  return [...new Map([...list, ...arrived].map(m => [m.id,m])).values()].sort((a,b) => a.seq-b.seq);
+  const byId = new Map(list.map(m => [m.id,m]));
+  for (const message of arrived)
+    byId.set(message.id, byId.has(message.id) ? mergeMessage(byId.get(message.id), message) : message);
+  return [...byId.values()].sort((a,b) => a.seq-b.seq);
 }
