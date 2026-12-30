@@ -43,7 +43,7 @@ conversations / conversation_members / messages / runs / jobs / approvals / audi
 - start / send / cancel: セッション作成・ストリーミング・停止
 - event: message delta/final, approval, status, error
 - ACP: initialize, authenticate, session/new, session/prompt, session/update, session/cancel。機能検出後に有効化する。[ACP仕様](https://agentclientprotocol.com/protocol/v1/overview)
-- T3（任意）: 当該conversation専用の登録済みスレッドの公式CLI/MCP。ユーザー本文は標準入力、シェル展開なし。ローカルのAI資格をアプリにコピーしない。実バージョンで確認する。ACP直接経路を先に整備し、T3必須とはしない。
+- T3（任意）: 当該conversation専用の登録済みスレッドの公式CLI/MCP。ユーザー本文は標準入力、シェル展開なし。ローカルのAI資格をアプリにコピーしない。実バージョンで確認する。T3を必須とはしない。Sprint 1はCodex app-server（codex execスパイク可）を優先し、他プロバイダーへの展開時は公式ACP直接経路を共通候補とする。
 - 個人AI（任意）: 登録した公式MCP/対応する正式なブリッジを利用。起床、受信、返信、文脈分離、同意の実機能力を証明できなければ手動共有まで。
 - ConnectorはmacOS・Windows（必要に応じWSL）・Linux向けを段階的に提供。公式ランタイム導入とログインは利用者の操作。配布物の署名・ハッシュ、更新前確認、固定バージョンと互換性検証。自動更新で実行や権限変更は行わない。
 
