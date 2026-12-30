@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import * as Dialog from "@radix-ui/react-dialog";
 import { AtSign, Check, Hash, Layers, Menu, MessageSquare, Plus, Send, X, RotateCw } from "lucide-react";
 import { jobAction, addRoom, history, listRooms, members, mergeMessages, send } from "./api.mjs";
+import { diagnoseSynthetic } from "../../../packages/codex-adapter/diagnostics.mjs";
 import "./tokens.css";
 import s from "./ui.module.css";
 
@@ -81,6 +82,7 @@ function App() {
     </div></div>;
 }
 
+const realCodexStatus = diagnoseSynthetic(); // No real diagnostic is run by the preview.
 const jobLabels = {
   awaiting_owner:"未承認", running:"応答中", stopping:"停止を要求しました。終了を確認中…",
   cancelled:"取り消し・停止済み", failed:"応答に失敗しました。",
@@ -207,7 +209,7 @@ function Conversation({room,setLocked}) {
         <button className={s.primary} disabled={!ready||!text.trim()||lock} onClick={submit}><Icon as={Send}/>{phase==="sending"?"送信中…":"送信"}</button></div>
       {error&&<div role="alert" className={s.alert}>{error} {phase==="unknown"&&<button onClick={submit}><Icon as={RotateCw}/>同じ内容で確認</button>}
         {phase==="unknown"&&<button onClick={()=>{pending.current=null;setPhase("edit");setText("");setTargets([]);setError("");setLocked(false);setReload(n=>n+1);}}>再送せず履歴を見る</button>}</div>}
-      <div className={s.status} role="status">{note&&<span>{note}</span>} 実Codexは未接続・Mockのみ</div>
+      <div className={s.status} role="status">{note&&<span>{note}</span>} 実Codexは未接続・Mockのみ。{realCodexStatus.message}</div>
     </section></>;
 }
 createRoot(document.getElementById("root")).render(<App/>);

@@ -115,7 +115,7 @@ try {
         await shown(page.getByText(/応答中/));
         await stop();await start();await page.reload();await count(page,106);
         await shown(page.getByText(/結果は未確定です。自動再送しません/));
-        await shown(page.getByText(/実Codexは未接続/));
+        await shown(page.getByText(/実Codexは未接続.*未診断。料金条件未確認：送信していません/));
         await fits(page);
         const job=(await get(page,path+"?after=105")).messages[0].job;
         assert.equal(job.status,"unknown");
