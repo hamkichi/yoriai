@@ -77,3 +77,6 @@ export function mergeMessages(list, arrived) {
     byId.set(message.id, byId.has(message.id) ? mergeMessage(byId.get(message.id), message) : message);
   return [...byId.values()].sort((a,b) => a.seq-b.seq);
 }
+
+// Same-origin local Hub only. The recipient never enters this request.
+export const importReply = (room, input) => request(rooms + "/" + room + "/manual-imports", input);

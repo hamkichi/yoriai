@@ -1,3 +1,4 @@
+import {ManualMuse} from "./ManualMuse.jsx";
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -182,10 +183,11 @@ function Conversation({room,setLocked}) {
     :!ready?<p>履歴を読み込み中…</p>:!log.length?<div className={s.intro}><Icon as={MessageSquare}/><h2>最初のひとことをどうぞ。</h2>
         <p>自分だけのメモも、参加者への相談もここに。<br/>返信がほしい相手は「宛先」で選べます。</p></div>
     :<ol className={s.messages}>{log.map(m=><li key={m.id} className={m.kind==="human"?s.mine:s.theirs}>
-      <div className={s.byline}><strong>{names[m.senderId]??"参加者"}</strong><time dateTime={m.createdAt} title={new Date(m.createdAt).toLocaleString("ja-JP")}>{new Date(m.createdAt).toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"})}</time></div>
+      <div className={s.byline}><strong>{m.provenance==="manual-muse"?"あなたが手動取り込み（Muse返信・出所未確認）":names[m.senderId]??"参加者"}</strong><time dateTime={m.createdAt} title={new Date(m.createdAt).toLocaleString("ja-JP")}>{new Date(m.createdAt).toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"})}</time></div>
       <div className={s.bubble}>{m.targets.length>0&&<div className={s.to}>{m.targets.map(t=>"@"+(names[t]??"参加者")).join("、")}</div>}{m.text}</div>{m.job&&<Job message={m} onUpdate={setLog}/>}</li>)}</ol>}
     </section><section className={s.composer} aria-label="発言を書く">
       <div className={s.tools}><button ref={openButton} aria-haspopup="listbox" aria-expanded={pick} onClick={()=>openPicker()} disabled={!ready||lock||!candidates.length}><Icon as={AtSign}/>宛先</button>
+        <ManualMuse room={room} log={log} disabled={!ready||lock} onImport={rows=>rows?setLog(prev=>mergeMessages(prev,rows)):setReload(n=>n+1)}/>
         {targets.map(t=><button key={t} disabled={lock} className={s.chip} aria-label={names[t]+"を宛先から外す"} onClick={()=>setTargets(targets.filter(v=>v!==t))}><Icon as={Check}/>{names[t]}<Icon as={X}/></button>)}
       </div>
       {pick&&<div ref={choices} tabIndex={0} role="listbox" aria-label="宛先の候補" aria-activedescendant={"member-"+index} className={s.options}

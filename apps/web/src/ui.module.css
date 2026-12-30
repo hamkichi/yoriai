@@ -47,3 +47,7 @@
   .top{padding:var(--s2) var(--s4)}.messages li{max-width:95%}.eyebrow{display:none}
 }
 .job{overflow-wrap:anywhere}.job button{margin:var(--s1) var(--s1) 0 0;font-size:var(--small)}
+
+.dialog select{display:block;width:100%;max-width:100%;font:inherit;margin-bottom:var(--s3)}
+.dialog textarea{width:100%;resize:vertical}.bridgePreview dd{margin:0 0 var(--s2);white-space:pre-wrap;overflow-wrap:anywhere}
+.bridgePreview dt{font-size:var(--small);color:var(--muted)}.dialog{overflow-wrap:anywhere}

@@ -114,3 +114,28 @@ test("unrelated SQLite database and newer schema are left intact",()=>temporary(
   check.exec("PRAGMA user_version=999");check.close();
   assert.throws(()=>openStore(path),/unsupported_database/);
 }));
+
+test("manual imports persist with owner provenance; never route or accept recipient fields",()=>temporary(async db=>{
+  let a,b;
+  const payload={requestId:"bridge",text:"  @codex\n返信 # % 📨  "};
+  await fixture(db,async({get,post})=>{
+    a=api+"/"+(await (await post(api,roomInput)).json()).room.id;
+    b=api+"/"+(await (await post(api,{requestId:"other",name:"別室"})).json()).room.id;
+    for (const extra of [{targets:[]},{to:"not-stored"},{senderId:"muse"},{provenance:"official"}]) {
+      assert.equal((await post(a+"/manual-imports",{...payload,...extra})).status,400);
+    }
+    const r=await post(a+"/manual-imports",payload);assert.equal(r.status,201);
+    const {messages}=await r.json();assert.equal(messages.length,1);
+    assert.equal(messages[0].text,payload.text);assert.equal(messages[0].kind,"human");
+    assert.equal(messages[0].provenance,"manual-muse");assert.deepEqual(messages[0].targets,[]);
+    assert.ok(!messages[0].job);assert.deepEqual((await (await get(b+"/messages")).json()).messages,[]);
+    assert.equal((await post(a+"/messages",{...payload,targets:[]})).status,409);
+  });
+  await fixture(db,async({get,post})=>{
+    assert.equal((await post(a+"/manual-imports",payload)).status,200);
+    assert.equal((await post(a+"/manual-imports",{...payload,text:"別本文"})).status,409);
+    const {messages}=await(await get(a+"/messages")).json();
+    assert.equal(messages.length,1);assert.equal(messages[0].provenance,"manual-muse");
+    assert.equal(messages[0].text,payload.text);
+  });
+}));
