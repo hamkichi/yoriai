@@ -24,7 +24,13 @@ try {
   process.exit(1);
 }
 const server=createHubServer(store);
-server.once("error",()=>{store.close();console.error("Hubの起動に失敗しました。");process.exitCode=1;});
+server.once("error",error=>{
+  store.close();
+  console.error(error.code==="EADDRINUSE"
+    ? "ポート4318は使用中です。別のHubまたはコンテナが起動していないか確認してください。"
+    : "Hubの起動に失敗しました。");
+  process.exitCode=1;
+});
 server.listen(4318,bind,()=>console.log("YORIAI Hub (local mock): http://127.0.0.1:4318/"));
 let closing=false;
 function stop(){
