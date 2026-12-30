@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
-import { closeSync, linkSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, lstatSync, openSync } from "node:fs";
 import { codexJobs, jobsSchema } from "./codex.mjs";
 import { route } from "../../packages/router/index.mjs";
 
@@ -33,61 +33,39 @@ const schema = `
 // Single ownership of the data file, taken before the database is opened:
 // startup recovery (running/stopping -> unknown) and schema migration must
 // never run while another Hub process is alive on the same data, or a failed
-// second start would destroy the first process's live jobs. The lock file
-// carries the owner pid; a lock left by a dead process (forced kill) is
-// reclaimed so the next start can still perform unknown-recovery.
+// second start would destroy the first process's live jobs. Ownership is a
+// write transaction held open on a dedicated lock database for the Hub's
+// whole lifetime: SQLite/OS file locking releases it when the process exits
+// (including a forced kill), so there is no stale-lock reclaim race. The lock
+// database itself is never deleted. Local filesystem only.
 function acquireOwnership(path) {
   if (path === ":memory:") return () => {};
-  const lock = path + ".lock";
-  for (let attempt = 0; attempt < 50; attempt++) {
-    try {
-      const fd = openSync(lock, "wx", 0o600);
-      writeSync(fd, process.pid + "\n");
-      let released = false;
-      return () => {
-        if (released) return;
-        released = true;
-        try { closeSync(fd); } catch {}
-        try {
-          if (readFileSync(lock, "utf8").trim() === String(process.pid)) unlinkSync(lock);
-        } catch {}
-      };
-    } catch (error) {
-      if (error.code !== "EEXIST") throw error;
-    }
-    let stat, pid = NaN;
-    try {
-      stat = lstatSync(lock);
-      if (!stat.isFile()) throw new Error("hub_already_running");
-      pid = Number(readFileSync(lock, "utf8").trim());
-    } catch (error) {
-      if (error.code === "ENOENT") continue;
-      throw error;
-    }
-    if (Number.isInteger(pid) && pid > 0) {
-      let alive = false;
-      try { process.kill(pid, 0); alive = true; }
-      catch (error) { alive = error.code === "EPERM"; }
-      if (alive) throw new Error("hub_already_running");
-    } else if (Date.now() - stat.mtimeMs < 2000) {
-      // A concurrent starter may have created the lock but not written its
-      // pid yet; wait briefly instead of stealing it.
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-      continue;
-    }
-    // Reclaim atomically: renaming moves exactly the file we inspected, so a
-    // fresh lock created in the meantime is restored, never deleted.
-    const trash = lock + ".stale-" + process.pid + "-" + attempt;
-    try { renameSync(lock, trash); } catch { continue; }
-    try {
-      const moved = Number(readFileSync(trash, "utf8").trim());
-      if (moved !== pid && Number.isInteger(moved) && moved > 0) {
-        try { linkSync(trash, lock); } catch {}
-        throw new Error("hub_already_running");
-      }
-    } finally { try { unlinkSync(trash); } catch {} }
+  const lock = path + ".lock.sqlite";
+  // Pre-create with owner-only permissions; an existing entry is inspected
+  // below and never followed blindly.
+  try { closeSync(openSync(lock, "wx", 0o600)); }
+  catch (error) { if (error.code !== "EEXIST") throw error; }
+  const stat = lstatSync(lock);
+  if (!stat.isFile() || (process.platform !== "win32" &&
+      ((stat.mode & 0o077) !== 0 || stat.uid !== process.getuid())))
+    throw new Error("hub_already_running");
+  const db = new DatabaseSync(lock);
+  try {
+    db.exec("PRAGMA busy_timeout=0; PRAGMA journal_mode=DELETE");
+    db.exec("CREATE TABLE IF NOT EXISTS owner(pid INTEGER) STRICT");
+    db.exec("BEGIN IMMEDIATE");
+  } catch (error) {
+    try { db.close(); } catch {}
+    if (/busy|locked/i.test(error.message)) throw new Error("hub_already_running");
+    throw error;
   }
-  throw new Error("hub_already_running");
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    try { db.exec("ROLLBACK"); } catch {}
+    try { db.close(); } catch {}
+  };
 }
 export function openStore(path, mockOptions) {
   const release = acquireOwnership(path);
