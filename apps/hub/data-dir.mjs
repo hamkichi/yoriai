@@ -10,7 +10,7 @@ export function prepareDirectory(root) {
     }
   }
   check(root,true);
-  for(const suffix of ["","-wal","-shm","-journal"]) {
+  for(const suffix of ["","-wal","-shm","-journal",".lock"]) {
     const path=join(root,"hub.sqlite"+suffix);
     // lstat also catches dangling links; skip only a genuinely absent entry.
     try{check(path,false);}catch(e){if(e.code!=="ENOENT")throw e;}
