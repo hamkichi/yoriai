@@ -189,12 +189,12 @@ try {
     assert.equal(imported.length,1);assert.equal(imported[0].text,pasted);assert.deepEqual(imported[0].targets,[]);
     assert.ok(!imported[0].job);assert.ok(!wire.some(value=>value.includes(marker)));await fits(page);
     await button(page,"役割とレビュー");
-    const board=page.getByRole("dialog"), role=board.getByLabel("設計係 (Mock)の役割",{exact:true});
+    const board=page.getByRole("dialog"), role=board.getByRole("combobox",{name:"設計係 (Mock)の役割",exact:true});
     await shown(role);await role.selectOption("観察");
     await page.waitForFunction(()=>[...document.querySelectorAll("[role=dialog] option")].some(o=>o.textContent==="設計係 (Mock) · 観察"));
     async function review(){
-      await board.getByLabel("対象の発言").selectOption(rows[0].id);
-      await board.getByLabel("レビューの宛先").selectOption(id+":writer");
+      await board.getByRole("combobox",{name:"対象の発言",exact:true}).selectOption(rows[0].id);
+      await board.getByRole("combobox",{name:"レビューの宛先",exact:true}).selectOption(id+":writer");
       await button(page,"この発言のレビューを依頼");await shown(board.getByText("依頼中",{exact:true}));
     }
     await review();await button(page,"依頼を取り消す");await shown(board.getByText("取消",{exact:true}));
