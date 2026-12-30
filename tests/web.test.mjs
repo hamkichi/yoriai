@@ -24,6 +24,22 @@ test("message reconciliation de-duplicates an idempotent retry and orders by seq
   const a={id:"a",seq:1},b={id:"b",seq:2};
   assert.deepEqual(mergeMessages([b],[a,b]),[a,b]);
 });
+test("stale history responses never move a job backwards",()=>{
+  const at=status=>({id:"m",seq:1,job:{id:"j",status}});
+  // Delayed awaiting snapshot arriving after approval must keep running.
+  assert.equal(mergeMessages([at("running")],[at("awaiting_owner")])[0].job.status,"running");
+  assert.equal(mergeMessages([at("stopping")],[at("running")])[0].job.status,"stopping");
+  // The first terminal state stands against a later conflicting one.
+  assert.equal(mergeMessages([at("completed")],[at("unknown")])[0].job.status,"completed");
+  assert.equal(mergeMessages([at("unknown")],[at("completed")])[0].job.status,"unknown");
+  // Forward progress still applies.
+  assert.equal(mergeMessages([at("awaiting_owner")],[at("running")])[0].job.status,"running");
+  assert.equal(mergeMessages([at("running")],[at("completed")])[0].job.status,"completed");
+  // An approval offer never regresses to an older token/expiry.
+  const offer=(token,expiresAt)=>({id:"m",seq:1,job:{id:"j",status:"awaiting_owner",review:{available:true,token,expiresAt}}});
+  assert.equal(mergeMessages([offer("new",2000)],[offer("old",1000)])[0].job.review.token,"new");
+  assert.equal(mergeMessages([offer("old",1000)],[offer("new",2000)])[0].job.review.token,"new");
+});
 test("existing unsafe data modes and symlinks fail closed",{skip:process.platform==="win32"},()=>temporary(root=>{
   prepareDirectory(root);
   chmodSync(root,0o755);assert.throws(()=>prepareDirectory(root));chmodSync(root,0o700);
