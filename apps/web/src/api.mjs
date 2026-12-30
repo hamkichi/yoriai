@@ -48,6 +48,11 @@ const jobRank = {awaiting_owner:0, running:1, stopping:2,
   completed:3, cancelled:3, failed:3, unknown:3};
 function mergeMessage(prev, next) {
   if (!prev.job || !next.job || prev.job.id !== next.job.id) return next;
+  // The server's monotonic state version orders snapshots exactly, including
+  // awaiting_owner -> awaiting_owner changes such as an offer being denied
+  // or expiring; a delayed older snapshot never revives a dead offer.
+  if (prev.job.version != null && next.job.version != null && prev.job.version !== next.job.version)
+    return next.job.version > prev.job.version ? next : {...next, job: prev.job};
   const before = jobRank[prev.job.status] ?? -1, after = jobRank[next.job.status] ?? -1;
   if (after < before || (after === before && after === 3 && prev.job.status !== next.job.status))
     return {...next, job: prev.job};
