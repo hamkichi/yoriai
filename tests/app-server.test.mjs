@@ -11,7 +11,7 @@ const example = {auth:"chatgpt",provider:"mock",endpoint:"mock://local",override
 const newJob = id => ({id,roomId:"demo",agentId:"codex-mock",generation:1,
   threadId:"slot-"+id,turnId:"turn-slot-"+id,text:"合成例"});
 function harness(scenario = "ok", opts = {}) {
-  const report={spawns:0,methods:[],deltas:[]};
+  const report={spawns:0,methods:[],deltas:[],inputs:[]};
   let stage = {...example}, clock = 1000;
   const adapter=createMockTurns({readState:()=>stage, now:()=>clock, timeoutMs:opts.timeoutMs??4000,
     startMock:syntheticAppServer({openPeer() {
@@ -22,6 +22,7 @@ function harness(scenario = "ok", opts = {}) {
       const write=peer.stdin.write.bind(peer.stdin);
       peer.stdin.write=(line,...rest)=>{
         const m=JSON.parse(line);report.methods.push(m.method);
+        if (m.method==="turn/start") report.inputs.push(m.params);
         if (m.method==="thread/start") opts.handshake?.({stage,stop:()=>adapter.interrupt("a"),advance:()=>{clock+=600001;}});
         if (m.method==="turn/interrupt") opts.interruptSent?.();
         return write(line,...rest);
@@ -40,8 +41,12 @@ test("fresh synthetic pipes stream only scoped text and keep real route disabled
   const h=harness();
   assert.equal(h.adapter.probe().connected,false);
   for (const [id,roomId,agentId,generation] of [["a","A","alpha",1],["b","B","alpha",1],["c","A","beta",2]]) {
-    assert.deepEqual(await h.run({...newJob(id),roomId,agentId,generation}),{status:"completed",text:"見本"});
+    const text = "部屋"+roomId+"・依頼"+id;
+    assert.deepEqual(await h.run({...newJob(id),roomId,agentId,generation,text}),{status:"completed",text:"見本"});
   }
+  assert.equal(new Set(h.report.inputs.map(p=>p.threadId)).size,3);
+  assert.deepEqual(h.report.inputs,h.report.inputs.map(({threadId},i)=>({threadId,
+    input:[{type:"text",text:["部屋A・依頼a","部屋B・依頼b","部屋A・依頼c"][i]}]})));
   assert.equal(h.report.spawns,3);
   assert.deepEqual(h.report.methods,Array(3).fill(["initialize","initialized","thread/start","turn/start"]).flat());
   assert.deepEqual(h.report.deltas,[["a","見本"],["b","見本"],["c","見本"]]);
@@ -75,6 +80,7 @@ for(const scenario of ["duplicate","wrong-turn","foreign","disconnect","server-r
   test("abnormal stream is unknown without retry: "+scenario,async()=>{
     const h=harness(scenario); assert.deepEqual(await h.run(newJob("a")),{status:"unknown"});
     assert.equal(h.report.methods.filter(m=>m==="turn/start").length,1);assert.equal(h.report.spawns,1);
+    assert.equal(h.adapter.review(newJob("a")).available,false);
     if (scenario==="foreign") assert.deepEqual(h.report.deltas,[]);
   });
 }
@@ -92,4 +98,41 @@ for (const scenario of ["interrupt","ack-only"]) test(scenario+" is not a termin
   await sent;assert.equal(done,false);
   assert.equal((await result).status,scenario==="interrupt"?"cancelled":"unknown");
   assert.equal(h.report.methods.filter(m=>m==="turn/interrupt").length,1);
+});
+
+test("one job cannot acquire a second grant while reserved, active, terminal or forgotten",async()=>{
+  const h=harness(),job=newJob("single-use");
+  const offer=h.adapter.review(job),grant=h.adapter.consume(job,offer.token);
+  function blocked() {
+    for (const target of [job,{...job,roomId:"different",text:"別件"}]) {
+      assert.deepEqual(h.adapter.review(target),{available:false});
+      assert.equal(h.adapter.consume(target,offer.token),null);
+    }
+  }
+  blocked();assert.equal(h.report.spawns,0);
+  const finished=new Promise(resolve=>assert.equal(grant(resolve),true));
+  blocked();assert.equal(h.report.spawns,1);
+  assert.equal((await finished).status,"completed");
+  blocked();h.adapter.forget(job.id);blocked();
+  assert.equal(grant(()=>assert.fail("reused grant")),false);
+  assert.equal(h.report.spawns,1);
+  assert.equal(h.report.inputs.length,1);
+});
+test("saturated adapter fails closed without evicting reservations; close revokes grants",()=>{
+  const adapter=createMockTurns({startMock(){assert.fail("unexpected dispatch");}});
+  let first;
+  for (let i=0;i<10_000;i++) {
+    const j=newJob("id-"+i),token=adapter.review(j).token;
+    const grant=adapter.consume(j,token);assert.equal(typeof grant,"function");
+    if(!i)first=grant;
+  }
+  assert.deepEqual(adapter.review(newJob("overflow")),{available:false});
+  adapter.forget("id-0");
+  assert.deepEqual(adapter.review(newJob("id-0")),{available:false});
+  assert.equal(first(()=>{}),false);
+  const next=createMockTurns({startMock(){assert.fail("closed adapter dispatched");}});
+  const j=newJob("close-reserved"),grant=next.consume(j,next.review(j).token);
+  next.close();assert.equal(grant(()=>{}),false);
+  assert.deepEqual(next.review(j),{available:false}); assert.equal(next.consume(j,"old"),null);
+  adapter.close();assert.deepEqual(adapter.review(newJob("id-0")),{available:false});
 });
