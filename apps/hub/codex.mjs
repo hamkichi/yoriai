@@ -11,6 +11,7 @@ export const jobsSchema = `
   ) STRICT;
   CREATE UNIQUE INDEX pending_codex ON codex_jobs(roomId)
     WHERE status IN ('awaiting_owner','running','stopping');
+  CREATE TABLE hub_state(id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL) STRICT;
   PRAGMA user_version=2;
 `;
 
@@ -22,15 +23,26 @@ export function codexJobs(db, tx, reject, mockOptions) {
   const update = db.prepare("UPDATE codex_jobs SET status=? WHERE id=? AND status IN ('running','stopping')");
   // Monotonic per-job state version so the UI can tell a newer denial/expiry
   // from a delayed older snapshot (status rank alone cannot order two
-  // awaiting_owner states). Seeded from wall time so a Hub restart does not
-  // reuse lower versions than a still-open page has seen.
+  // awaiting_owner states). The version is [epoch, sequence]: epoch is
+  // persisted in hub_state and incremented once per Hub start, sequence
+  // counts state changes within the start. No wall clock is involved, so a
+  // restart after a clock rollback — or after a page read hundreds of jobs
+  // and pushed the sequence far ahead — still orders every post-restart
+  // snapshot (such as a recovered unknown) after any delayed pre-restart
+  // one. The increment runs under the single-owner lock taken in openStore
+  // before the database is opened, so concurrent starters cannot share an
+  // epoch. CREATE IF NOT EXISTS covers databases created before hub_state.
+  db.exec(`CREATE TABLE IF NOT EXISTS hub_state(
+      id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL) STRICT;
+    INSERT INTO hub_state VALUES(1,1)
+      ON CONFLICT(id) DO UPDATE SET epoch=epoch+1`);
+  const epoch = db.prepare("SELECT epoch FROM hub_state WHERE id=1").get().epoch;
   const versions = new Map();
-  let lastVersion = Date.now();
+  let sequence = 0;
   function versionFor(id, signature) {
     const seen = versions.get(id);
     if (seen?.signature === signature) return seen.version;
-    const version = Math.max(Date.now(), lastVersion + 1);
-    lastVersion = version;
+    const version = [epoch, ++sequence];
     versions.set(id, {signature, version});
     return version;
   }
