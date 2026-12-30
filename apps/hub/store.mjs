@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
+import { codexJobs, jobsSchema } from "./codex.mjs";
 import { route } from "../../packages/router/index.mjs";
 
 export class HubError extends Error {
@@ -12,7 +13,7 @@ function validate(object, keys) {
       Object.keys(object).length !== keys.length || !keys.every(k => Object.hasOwn(object, k))) reject(400,"invalid_input");
   if (typeof object.requestId !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(object.requestId)) reject(400,"invalid_request_id");
 }
-const mocks = [["writer","設計係 (Mock)"],["reviewer","レビュー係 (Mock)"]];
+const mocks = [["writer","設計係 (Mock)"],["reviewer","レビュー係 (Mock)"],["codex","Codex (Mock)"]];
 function membersOf(roomId) {
   return [{id:"owner",name:"あなた",kind:"human",roomId,active:true},
     ...mocks.map(([role,name])=>({id:roomId+":"+role,name,role,kind:"agent",ownerId:"owner",roomId,active:true}))];
@@ -28,7 +29,7 @@ const schema = `
     canonical TEXT NOT NULL, firstSeq INTEGER NOT NULL, lastSeq INTEGER NOT NULL,
     PRIMARY KEY(roomId,requestId)) STRICT;
 `;
-export function openStore(path) {
+export function openStore(path, mockOptions) {
   const db = new DatabaseSync(path);
   function tx(fn) {
     db.exec("BEGIN IMMEDIATE");
@@ -40,10 +41,14 @@ export function openStore(path) {
     tx(()=>{
       const { application_id:id }=db.prepare("PRAGMA application_id").get();
       const { user_version:version }=db.prepare("PRAGMA user_version").get();
-      if (id===appId && version===1) return;
-      if (id || version || db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) throw new Error("unsupported_database");
-      db.exec(schema);
-      db.exec("PRAGMA application_id="+appId+"; PRAGMA user_version=1");
+      if (id===appId && (version===1 || version===2)) {
+        if (version===1) db.exec(jobsSchema);
+      } else {
+        if (id || version || db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) throw new Error("unsupported_database");
+        db.exec(schema + jobsSchema);
+        db.exec("PRAGMA application_id="+appId);
+      }
+      db.exec("UPDATE codex_jobs SET status='unknown' WHERE status IN ('running','stopping')");
     });
     db.exec("PRAGMA journal_mode=WAL");
   } catch(error) { db.close(); throw error; }
@@ -51,9 +56,15 @@ export function openStore(path) {
   const getRoom = db.prepare("SELECT id,name,createdAt FROM rooms WHERE id=?");
   function requireRoom(id) { return getRoom.get(id) ?? reject(404,"room_not_found"); }
   const range = db.prepare("SELECT * FROM messages WHERE roomId=? AND seq BETWEEN ? AND ? ORDER BY seq");
-  const deserialize = row => ({...row,targets:JSON.parse(row.targets)});
+  const codex = codexJobs(db,tx,reject,mockOptions);
+  function deserialize(row) {
+    const message={...row,targets:JSON.parse(row.targets)};
+    if (message.targets.includes(row.roomId+":codex")) message.job=codex.describe(row.roomId,row.id);
+    return message;
+  }
   return {
-    close:()=>db.close(),
+    close(){ codex.close(); if (db.isOpen) db.close(); },
+    act:(...args)=>codex.act(...args),
     rooms:()=>db.prepare("SELECT id,name,createdAt FROM rooms ORDER BY rowid").all(),
     createRoom(input) {
       validate(input,["requestId","name"]);
@@ -96,12 +107,16 @@ export function openStore(path) {
         const jobs=route({kind:"human_message",targets,senderId:"owner",requesterId:"owner",roomId:id,depth:0,remaining:8},members);
         if(jobs.length!==targets.length||jobs.some(j=>j.status!=="queued")) reject(403,"target_not_allowed");
         let seq=db.prepare("SELECT COALESCE(MAX(seq),0) AS n FROM messages WHERE roomId=?").get(id).n;
-        if(seq+1+jobs.length>10_000) reject(429,"message_limit");
+        if(seq+1+jobs.length+Number(codex.pending(id))>10_000) reject(429,"message_limit");
         const first=seq+1, human=randomUUID(), now=new Date().toISOString();
         const insert=db.prepare("INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?)");
         insert.run(id,++seq,human,"owner","human",text,JSON.stringify(targets),null,now);
         for(const {agentId} of jobs) {
           const agent=members.find(m=>m.id===agentId);
+          if (agent.role==="codex") {
+            codex.enqueue(id,human,agentId);
+            continue;
+          }
           insert.run(id,++seq,randomUUID(),agentId,"mock",agent.name+" が依頼を受け取りました。","[]",human,now);
         }
         db.prepare("INSERT INTO requests VALUES(?,?,?,?,?)").run(id,input.requestId,canonical,first,seq);
