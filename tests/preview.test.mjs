@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 test("preview preflight asks for a build, rejects incomplete assets and never opens a DB",()=>{
   const dir=mkdtempSync(join(tmpdir(),"yoriai-preview-check-"));
   try {
-    for(const path of ["scripts/check-preview.mjs","apps/hub/web.mjs"]){
+    for(const path of ["scripts/check-preview.mjs","apps/hub/web.mjs",...["sw.js","manifest.webmanifest","icon.svg"].map(p=>"apps/web/public/"+p)]){
       const to=join(dir,path);
       mkdirSync(join(to,".."),{recursive:true});
       copyFileSync(fileURLToPath(new URL("../"+path,import.meta.url)),to);
@@ -26,6 +26,14 @@ test("preview preflight asks for a build, rejects incomplete assets and never op
     writeFileSync(join(root,"index.html"),'<script src="/assets/demo.js"></script><link rel="stylesheet" href="/assets/demo.css">');
     invalid();
     writeFileSync(join(root,"assets/demo.css"),"body{}");
+    invalid();
+    const publicAsset=p=>join(dir,"apps/web/public",p);
+    for(const p of ["sw.js","manifest.webmanifest","icon.svg"])copyFileSync(publicAsset(p),join(root,p));
+    assert.equal(run().status,0);
+    for(const p of ["sw.js","manifest.webmanifest","icon.svg"]) {
+      for(const body of ["","not the matching source"]) {writeFileSync(join(root,p),body);invalid();}
+      copyFileSync(publicAsset(p),join(root,p));
+    }
     assert.equal(run().status,0);
     assert.equal(existsSync(join(dir,"data")),false);
   } finally {rmSync(dir,{recursive:true,force:true});}
