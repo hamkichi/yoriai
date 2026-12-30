@@ -13,8 +13,10 @@ export class CodexAdapterError extends Error {
 
 function finalMessage(output) {
   let message;
+  let completed = false;
   for (const line of output.split("\n")) {
     if (!line.trim()) continue;
+    if (completed) throw new CodexAdapterError("UNKNOWN_TURN");
     let event;
     try {
       event = JSON.parse(line);
@@ -22,7 +24,16 @@ function finalMessage(output) {
       throw new CodexAdapterError("INVALID_JSONL");
     }
     if (typeof event?.type !== "string") throw new CodexAdapterError("INVALID_JSONL");
-    if (event.type === "turn.failed") throw new CodexAdapterError("TURN_FAILED");
+    if (event.type === "turn.completed") {
+      completed = true;
+      continue;
+    }
+    if (event.type === "turn.failed" || event.type === "error") {
+      throw new CodexAdapterError("TURN_FAILED");
+    }
+    if (event.type.startsWith("turn.") && event.type !== "turn.started") {
+      throw new CodexAdapterError("UNKNOWN_TURN");
+    }
     if (event.type !== "item.completed") continue;
     if (typeof event.item?.type !== "string") throw new CodexAdapterError("INVALID_JSONL");
     if (event.item.type === "agent_message") {
@@ -30,12 +41,14 @@ function finalMessage(output) {
       message = event.item.text;
     }
   }
+  if (!completed) throw new CodexAdapterError("INCOMPLETE_TURN");
   if (!message?.trim()) throw new CodexAdapterError("NO_MESSAGE");
   return message;
 }
 
 export function createCodexAdapter({
   command = "codex", cwd, spawnImpl = spawn, timeoutMs = 120_000,
+  executionApproved = false, authConfirmed = false, costConfirmed = false,
 } = {}) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
     throw new RangeError("Invalid timeoutMs");
@@ -43,6 +56,7 @@ export function createCodexAdapter({
 
   function run(args, input, signal) {
     return new Promise((resolve, reject) => {
+      if (typeof cwd !== "string" || !cwd.trim()) return reject(new CodexAdapterError("CWD_REQUIRED"));
       if (signal?.aborted) return reject(new CodexAdapterError("CANCELLED"));
       let child;
       try {
@@ -111,6 +125,10 @@ export function createCodexAdapter({
       }
     },
     async send({ prompt, signal }) {
+      if (executionApproved !== true) throw new CodexAdapterError("EXECUTION_NOT_APPROVED");
+      if (authConfirmed !== true || costConfirmed !== true) {
+        throw new CodexAdapterError("AUTH_OR_COST_UNKNOWN");
+      }
       if (typeof prompt !== "string") throw new TypeError("Expected a string prompt");
       const output = await run(["exec", "--json", "--ephemeral", "-s", "read-only", "-"], prompt, signal);
       return finalMessage(output);
