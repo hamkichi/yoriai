@@ -188,6 +188,22 @@ try {
     const imported=(await get(page,path+"?after="+size)).messages;
     assert.equal(imported.length,1);assert.equal(imported[0].text,pasted);assert.deepEqual(imported[0].targets,[]);
     assert.ok(!imported[0].job);assert.ok(!wire.some(value=>value.includes(marker)));await fits(page);
+    await button(page,"役割とレビュー");
+    const board=page.getByRole("dialog"), role=board.getByRole("combobox",{name:"設計係 (Mock)の役割",exact:true});
+    await shown(role);await role.selectOption("観察");
+    await page.waitForFunction(()=>[...document.querySelectorAll("[role=dialog] option")].some(o=>o.textContent==="設計係 (Mock) · 観察"));
+    async function review(){
+      await board.getByRole("combobox",{name:"対象の発言",exact:true}).selectOption(rows[0].id);
+      await board.getByRole("combobox",{name:"レビューの宛先",exact:true}).selectOption(id+":writer");
+      await button(page,"この発言のレビューを依頼");await shown(board.getByText("依頼中",{exact:true}));
+    }
+    await review();await button(page,"依頼を取り消す");await shown(board.getByText("取消",{exact:true}));
+    await review();await fits(page);await button(page,"Mockの返信を生成");
+    await shown(board.getByText("完了",{exact:true}));await button(page,"閉じる");
+    await count(page,size+2);assert.match(await page.locator("ol li").last().innerText(),/レビュー見本/);
+    await page.reload();await count(page,size+2);await button(page,"役割とレビュー");
+    await shown(board.getByText("完了",{exact:true}));await shown(board.getByText("取消",{exact:true}));
+    assert.equal(await role.inputValue(),"観察");await button(page,"閉じる");
     const r=await page.request.get(origin+"/manifest.webmanifest");assert.equal((await r.json()).display,"standalone");
     await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
     assert.deepEqual(await page.evaluate(async()=>({caches:await caches.keys(),storage:localStorage.length,session:sessionStorage.length})),

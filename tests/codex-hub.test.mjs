@@ -174,7 +174,7 @@ test("v1 upgrade preserves history and request ids",()=>{
     old.close();
     // Recreate the v1 schema by removing the new tables and their index.
     const db=new DatabaseSync(path);
-    db.exec("DROP TABLE codex_jobs; DROP TABLE hub_state; PRAGMA user_version=1");
+    db.exec("DROP TABLE room_reviews; DROP TABLE room_labels; DROP TABLE codex_jobs; DROP TABLE hub_state; PRAGMA user_version=1");
     db.close();
     const upgraded=openStore(path);
     try {

@@ -1,3 +1,4 @@
+import { reviewSchema, roomReviews } from "./reviews.mjs";
 import { validReply } from "../../packages/manual-muse/bridge.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
@@ -84,11 +85,12 @@ export function openStore(path, mockOptions) {
     tx(()=>{
       const { application_id:id }=db.prepare("PRAGMA application_id").get();
       const { user_version:version }=db.prepare("PRAGMA user_version").get();
-      if (id===appId && (version===1 || version===2)) {
+      if (id===appId && (version===1 || version===2 || version===3)) {
         if (version===1) db.exec(jobsSchema);
+        if (version<3) db.exec(reviewSchema);
       } else {
         if (id || version || db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) throw new Error("unsupported_database");
-        db.exec(schema + jobsSchema);
+        db.exec(schema + jobsSchema + reviewSchema);
         db.exec("PRAGMA application_id="+appId);
       }
       db.exec("UPDATE codex_jobs SET status='unknown' WHERE status IN ('running','stopping')");
@@ -100,6 +102,11 @@ export function openStore(path, mockOptions) {
   function requireRoom(id) { return getRoom.get(id) ?? reject(404,"room_not_found"); }
   const range = db.prepare("SELECT * FROM messages WHERE roomId=? AND seq BETWEEN ? AND ? ORDER BY seq");
   const codex = codexJobs(db,tx,reject,mockOptions);
+  // Shared local Mock reply sink. No transport invocation, routing, or author claims from text.
+  const mockReplyInsert=db.prepare("INSERT INTO messages VALUES(?,?,?,?,'mock',?,'[]',?,?)");
+  function writeMockReply(room,seq,agentId,text,replyTo,now) {
+    const id=randomUUID();mockReplyInsert.run(room,seq,id,agentId,text,replyTo,now);return id;
+  }
   function deserialize(row) {
     const message={...row,targets:JSON.parse(row.targets)};
     if (row.senderId==="owner:manual-muse") message.provenance="manual-muse";
@@ -109,6 +116,7 @@ export function openStore(path, mockOptions) {
   return {
     close(){ codex.close(); if (db.isOpen) db.close(); release(); },
     act:(...args)=>codex.act(...args),
+    reviews:roomReviews(db,tx,{membersOf,requireRoom,reject,pendingCodex:codex.pending,writeMockReply}),
     rooms:()=>db.prepare("SELECT id,name,createdAt FROM rooms ORDER BY rowid").all(),
     createRoom(input) {
       validate(input,["requestId","name"]);
@@ -166,7 +174,7 @@ export function openStore(path, mockOptions) {
             codex.enqueue(id,human,agentId);
             continue;
           }
-          insert.run(id,++seq,randomUUID(),agentId,"mock",agent.name+" が依頼を受け取りました。","[]",human,now);
+          writeMockReply(id,++seq,agentId,agent.name+" が依頼を受け取りました。",human,now);
         }
         db.prepare("INSERT INTO requests VALUES(?,?,?,?,?)").run(id,input.requestId,canonical,first,seq);
         return {messages:range.all(id,first,seq).map(deserialize),duplicate:false};

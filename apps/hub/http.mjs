@@ -53,6 +53,15 @@ export function createHubServer(store, options={}) {
         const out=store.createRoom(await body(req));
         return json(res,out.duplicate?200:201,out);
       }
+      const board=/^\/api\/rooms\/([0-9a-f-]{36})\/review-board(?:\/(labels|requests)|\/([0-9a-f-]{36})\/(complete|cancel))?$/.exec(path);
+      if(board && !url.search) {
+        const [,room,op,id,action]=board;
+        if(get&&!op&&!id)return json(res,200,store.reviews.get(room));
+        if(post&&op==="labels")return json(res,200,store.reviews.setLabel(room,await body(req)));
+        if(post&&op==="requests"){const out=store.reviews.create(room,await body(req));return json(res,out.duplicate?200:201,out);}
+        if(post&&id)return json(res,200,store.reviews.act(room,id,action,await body(req)));
+        throw new HubError(405,"method_not_allowed");
+      }
       const job=/^\/api\/rooms\/([0-9a-f-]{36})\/jobs\/([0-9a-f-]{36})\/(approve|cancel)$/.exec(path);
       if(job && post && !url.search) return json(res,200,{job:store.act(job[1],job[2],job[3],await body(req))});
       const route=/^\/api\/rooms\/([0-9a-f-]{36})\/(members|messages|manual-imports)$/.exec(path);
