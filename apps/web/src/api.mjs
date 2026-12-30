@@ -46,13 +46,23 @@ export async function history(room, signal, after = 0) {
 // newer one the UI has already seen; the first terminal state also stands.
 const jobRank = {awaiting_owner:0, running:1, stopping:2,
   completed:3, cancelled:3, failed:3, unknown:3};
+// State versions are [epoch, sequence] pairs: epoch increases once per Hub
+// start, sequence within the start. Compare lexicographically so any
+// post-restart snapshot orders after every pre-restart one, however large
+// the old sequence grew. A bare number (older Hub) sorts as epoch 0.
+function compareVersion(a, b) {
+  const left = Array.isArray(a) ? a : [0, a], right = Array.isArray(b) ? b : [0, b];
+  return left[0] - right[0] || left[1] - right[1];
+}
 function mergeMessage(prev, next) {
   if (!prev.job || !next.job || prev.job.id !== next.job.id) return next;
   // The server's monotonic state version orders snapshots exactly, including
   // awaiting_owner -> awaiting_owner changes such as an offer being denied
   // or expiring; a delayed older snapshot never revives a dead offer.
-  if (prev.job.version != null && next.job.version != null && prev.job.version !== next.job.version)
-    return next.job.version > prev.job.version ? next : {...next, job: prev.job};
+  if (prev.job.version != null && next.job.version != null) {
+    const order = compareVersion(next.job.version, prev.job.version);
+    if (order !== 0) return order > 0 ? next : {...next, job: prev.job};
+  }
   const before = jobRank[prev.job.status] ?? -1, after = jobRank[next.job.status] ?? -1;
   if (after < before || (after === before && after === 3 && prev.job.status !== next.job.status))
     return {...next, job: prev.job};
