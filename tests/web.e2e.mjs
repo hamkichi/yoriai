@@ -126,6 +126,36 @@ try {
         await shown(page.getByText("Codex (Mock) が依頼を受け取りました。",{exact:true}));
       }
     }
+    // A delayed history snapshot from before approval must not move the job
+    // back to awaiting or hide the stop button once it is running.
+    await edit.fill("遅延応答の確認");
+    await button(page,"宛先");
+    await page.getByRole("option",{name:"Codex (Mock)",exact:true}).click();
+    await button(page,"送信");
+    await shown(page.getByText(/未承認/));
+    const before=await page.locator("ol li").count();
+    const stale=await get(page,path+"?after="+(before-1));
+    assert.equal(stale.messages[0].job.status,"awaiting_owner");
+    let polls=0;
+    const delayStale=async route=>{
+      if(route.request().method()==="GET"&&route.request().url().includes("after=")){
+        polls++;
+        if(polls===2)return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(stale)});
+      }
+      return route.continue();
+    };
+    await page.route("**"+path+"*",delayStale);
+    await button(page,"今回だけ承認");
+    await shown(page.getByText(/応答中/));
+    for(let i=0;i<100&&polls<2;i++)await page.waitForTimeout(50);
+    assert.ok(polls>=2,"stale poll was delivered");
+    await page.waitForTimeout(150);
+    assert.equal(await page.getByText(/未承認/).count(),0);
+    await shown(page.getByText(/応答中/));
+    await shown(page.getByRole("button",{name:"停止",exact:true}));
+    await page.unroute("**"+path+"*",delayStale);
+    await count(page,before+1);
+    await shown(page.getByText(/応答済み/).last());
     const r=await page.request.get(origin+"/manifest.webmanifest");assert.equal((await r.json()).display,"standalone");
     await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
     assert.deepEqual(await page.evaluate(async()=>({caches:await caches.keys(),storage:localStorage.length,session:sessionStorage.length})),
