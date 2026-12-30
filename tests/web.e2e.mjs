@@ -156,6 +156,38 @@ try {
     await page.unroute("**"+path+"*",delayStale);
     await count(page,before+1);
     await shown(page.getByText(/応答済み/).last());
+    // Inspect only a synthetic draft. Capture and cancel its navigation before any external handler.
+    const marker="fixture-"+crypto.randomUUID(), recipient=marker+"@muse.ai", wire=[];
+    page.on("request",req=>wire.push(req.url()+" "+(req.postData()||"")));
+    await page.evaluate(()=>{
+      window.testDrafts=[];
+      document.addEventListener("click",event=>{
+        const a=event.target.closest?.("a[href^='mailto:']");
+        if(a){event.preventDefault();event.stopImmediatePropagation();window.testDrafts.push(a.getAttribute("href"));}
+      },true);
+    });
+    await button(page,"Muse手動ブリッジ");const dlg=page.getByRole("dialog");
+    await dlg.getByLabel("共有する発言").selectOption(rows[0].id);
+    await dlg.getByLabel("Museのメールアドレス").fill(recipient+"?cc=x");
+    await button(page,"内容を確認");await shown(dlg.getByRole("alert"));
+    assert.equal(await page.evaluate(()=>window.testDrafts.length),0);
+    await dlg.getByLabel("Museのメールアドレス").fill(recipient);await button(page,"内容を確認");
+    await shown(dlg.getByText(recipient,{exact:true}));
+    assert.equal(await dlg.locator("dd").last().textContent(),rows[0].text);
+    assert.equal(await page.evaluate(()=>window.testDrafts.length),0);await fits(page);
+    await button(page,"確認して下書きを開く");const drafts=await page.evaluate(()=>window.testDrafts);
+    assert.equal(drafts.length,1);const parsed=new URL(drafts[0]);assert.equal(parsed.pathname,recipient);
+    assert.equal(parsed.searchParams.get("body"),rows[0].text.replace(/\r\n|\r|\n/g,"\r\n"));
+    await button(page,"閉じる");await button(page,"Muse手動ブリッジ");
+    assert.equal(await dlg.getByLabel("Museのメールアドレス").inputValue(),"");
+    await button(page,"返信の取り込み");const pasted="手動の貼り付け @codex # % 📨";
+    await dlg.getByLabel("取り込む返信の本文").fill(pasted);await button(page,"内容を確認");
+    await shown(dlg.getByText(pasted,{exact:true}));const size=await page.locator("ol li").count();
+    await button(page,"確認して部屋に追加");await count(page,size+1);await page.reload();await count(page,size+1);
+    assert.match(await page.locator("ol li").last().innerText(),/手動取り込み.*出所未確認/);
+    const imported=(await get(page,path+"?after="+size)).messages;
+    assert.equal(imported.length,1);assert.equal(imported[0].text,pasted);assert.deepEqual(imported[0].targets,[]);
+    assert.ok(!imported[0].job);assert.ok(!wire.some(value=>value.includes(marker)));await fits(page);
     const r=await page.request.get(origin+"/manifest.webmanifest");assert.equal((await r.json()).display,"standalone");
     await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
     assert.deepEqual(await page.evaluate(async()=>({caches:await caches.keys(),storage:localStorage.length,session:sessionStorage.length})),

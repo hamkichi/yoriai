@@ -1,3 +1,4 @@
+import { validReply } from "../../packages/manual-muse/bridge.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { closeSync, lstatSync, openSync } from "node:fs";
@@ -101,6 +102,7 @@ export function openStore(path, mockOptions) {
   const codex = codexJobs(db,tx,reject,mockOptions);
   function deserialize(row) {
     const message={...row,targets:JSON.parse(row.targets)};
+    if (row.senderId==="owner:manual-muse") message.provenance="manual-muse";
     if (message.targets.includes(row.roomId+":codex")) message.job=codex.describe(row.roomId,row.id);
     return message;
   }
@@ -132,27 +134,32 @@ export function openStore(path, mockOptions) {
       const messages=rows.slice(0,limit).map(deserialize);
       return {messages,after:messages.at(-1)?.seq??after,hasMore:rows.length>limit};
     },
-    send(id,input) {
+    send(id,input) { return append(id,input,false); },
+    importReply(id,input) { return append(id,input,true); }
+  };
+  function append(id,input,manual) {
       requireRoom(id);
-      validate(input,["requestId","text","targets"]);
+      validate(input,manual?["requestId","text"]:["requestId","text","targets"]);
+      if(manual && !validReply(input.text)) reject(400,"invalid_message");
+      if(manual) input={...input,targets:[]};
       if(!string(input.text,2000)||!Array.isArray(input.targets)||input.targets.length>8) reject(400,"invalid_message");
       const members=membersOf(id), known=new Set(members.filter(m=>m.kind==="agent").map(m=>m.id));
       if(input.targets.some(target=>!known.has(target))) reject(400,"invalid_target");
-      const targets=[...new Set(input.targets)].sort(), text=input.text.trim();
-      const canonical=JSON.stringify([text,targets]);
+      const targets=[...new Set(input.targets)].sort(), text=manual?input.text:input.text.trim();
+      const canonical=JSON.stringify(manual?["manual-muse",text]:[text,targets]);
       return tx(()=>{
         const prior=db.prepare("SELECT canonical,firstSeq,lastSeq FROM requests WHERE roomId=? AND requestId=?").get(id,input.requestId);
         if(prior) {
           if(prior.canonical!==canonical) reject(409,"request_id_conflict");
           return {messages:range.all(id,prior.firstSeq,prior.lastSeq).map(deserialize),duplicate:true};
         }
-        const jobs=route({kind:"human_message",targets,senderId:"owner",requesterId:"owner",roomId:id,depth:0,remaining:8},members);
+        const jobs=manual?[]:route({kind:"human_message",targets,senderId:"owner",requesterId:"owner",roomId:id,depth:0,remaining:8},members);
         if(jobs.length!==targets.length||jobs.some(j=>j.status!=="queued")) reject(403,"target_not_allowed");
         let seq=db.prepare("SELECT COALESCE(MAX(seq),0) AS n FROM messages WHERE roomId=?").get(id).n;
         if(seq+1+jobs.length+Number(codex.pending(id))>10_000) reject(429,"message_limit");
         const first=seq+1, human=randomUUID(), now=new Date().toISOString();
         const insert=db.prepare("INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?)");
-        insert.run(id,++seq,human,"owner","human",text,JSON.stringify(targets),null,now);
+        insert.run(id,++seq,human,manual?"owner:manual-muse":"owner","human",text,JSON.stringify(targets),null,now);
         for(const {agentId} of jobs) {
           const agent=members.find(m=>m.id===agentId);
           if (agent.role==="codex") {
@@ -164,6 +171,5 @@ export function openStore(path, mockOptions) {
         db.prepare("INSERT INTO requests VALUES(?,?,?,?,?)").run(id,input.requestId,canonical,first,seq);
         return {messages:range.all(id,first,seq).map(deserialize),duplicate:false};
       });
-    }
-  };
+  }
 }

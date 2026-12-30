@@ -27,3 +27,7 @@ packages/*
 packages/codex-adapter/*
 !packages/codex-adapter/index.mjs
 !packages/codex-adapter/mock.mjs
+!packages/codex-adapter/diagnostics.mjs
+!packages/manual-muse/
+packages/manual-muse/*
+!packages/manual-muse/bridge.mjs

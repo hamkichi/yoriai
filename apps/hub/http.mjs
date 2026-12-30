@@ -55,7 +55,7 @@ export function createHubServer(store, options={}) {
       }
       const job=/^\/api\/rooms\/([0-9a-f-]{36})\/jobs\/([0-9a-f-]{36})\/(approve|cancel)$/.exec(path);
       if(job && post && !url.search) return json(res,200,{job:store.act(job[1],job[2],job[3],await body(req))});
-      const route=/^\/api\/rooms\/([0-9a-f-]{36})\/(members|messages)$/.exec(path);
+      const route=/^\/api\/rooms\/([0-9a-f-]{36})\/(members|messages|manual-imports)$/.exec(path);
       if(!route) throw new HubError(404,"not_found");
       const [,id,resource]=route;
       if(resource==="members" && get && (!url.search || url.search==="?include=codex")) {
@@ -64,6 +64,9 @@ export function createHubServer(store, options={}) {
         return json(res,200,{members:url.search ? members : members.filter(m=>m.role!=="codex")});
       }
       if(resource==="messages" && get) return json(res,200,store.history(id,...page(url.searchParams)));
+      if(resource==="manual-imports" && post && !url.search) {
+        const out=store.importReply(id,await body(req)); return json(res,out.duplicate?200:201,out);
+      }
       if(resource==="messages" && post && !url.search) {
         const out=store.send(id,await body(req)); return json(res,out.duplicate?200:201,out);
       }
