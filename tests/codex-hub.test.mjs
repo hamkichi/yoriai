@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate, setTimeout } from "node:timers/promises";
 import { openStore } from "../apps/hub/store.mjs";
+import { mergeMessages } from "../apps/web/src/api.mjs";
 import { createCodexAdapter } from "../packages/codex-adapter/index.mjs";
 
 const safe = {auth:"chatgpt", provider:"mock", endpoint:"mock://local",
@@ -171,9 +172,9 @@ test("v1 upgrade preserves history and request ids",()=>{
     const input={requestId:"saved",text:"記録",targets:[room+":writer"]};
     const saved=old.send(room,input);
     old.close();
-    // Recreate the v1 schema by removing the only new table and its index.
+    // Recreate the v1 schema by removing the new tables and their index.
     const db=new DatabaseSync(path);
-    db.exec("DROP TABLE codex_jobs; PRAGMA user_version=1");
+    db.exec("DROP TABLE codex_jobs; DROP TABLE hub_state; PRAGMA user_version=1");
     db.close();
     const upgraded=openStore(path);
     try {
@@ -226,18 +227,29 @@ test("concurrent starters on the same data yield exactly one owner",async t=>{
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const path=join(dir,"test.sqlite");
   const storeUrl=new URL("../apps/hub/store.mjs",import.meta.url).href;
+  // The owner holds the lock until the parent has heard from every starter
+  // and writes the release file; a fixed hold time would let a slow-spawning
+  // starter become a legitimate second owner after the first one exits.
+  const release=join(dir,"release");
   const child=`
     import { openStore } from ${JSON.stringify(storeUrl)};
+    import { existsSync } from "node:fs";
     try {
       const store=openStore(process.argv[1]);
       console.log("owner");
-      setTimeout(()=>{ store.close(); }, 400);
+      const timer=setInterval(()=>{
+        if (existsSync(process.argv[2])) { clearInterval(timer); store.close(); }
+      }, 20);
+      setTimeout(()=>{ clearInterval(timer); store.close(); }, 10000).unref();
     } catch (error) { console.log(error.message); }`;
+  let heard=0;
   const results=await Promise.all(Array.from({length:8},()=>new Promise((resolve,reject)=>{
-    const proc=spawn(process.execPath,["--input-type=module","-e",child,path],
+    const proc=spawn(process.execPath,["--input-type=module","-e",child,path,release],
       {stdio:["ignore","pipe","pipe"]});
-    let out="",err="";
-    proc.stdout.on("data",d=>out+=d);
+    let out="",err="",counted=false;
+    proc.stdout.on("data",d=>{ out+=d;
+      if (!counted && out.includes("\n")) { counted=true;
+        if (++heard===8) writeFileSync(release,"go"); } });
     proc.stderr.on("data",d=>err+=d);
     proc.on("error",reject);
     proc.on("close",()=>resolve(out.trim()||err.trim()));
@@ -246,4 +258,32 @@ test("concurrent starters on the same data yield exactly one owner",async t=>{
   assert.equal(results.filter(r=>r==="hub_already_running").length,7,results.join(","));
   // After the owner exits, ownership is free again.
   openStore(path).close();
+});
+
+test("state version epoch survives restart so recovered unknown beats delayed running",async t=>{
+  const dir=mkdtempSync(join(tmpdir(),"yoriai-epoch-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const path=join(dir,"test.sqlite");
+  const first=setup(t,{},path);
+  const job=first.send();first.approve(job);
+  const running=first.history()[0];
+  assert.equal(running.job.status,"running");
+  assert.ok(Array.isArray(running.job.version));
+  first.store.close();
+  // Restart: recovery marks the job unknown under a strictly newer epoch,
+  // independent of wall clock or how far the old sequence had advanced.
+  const second=setup(t,{},path);
+  const recovered=second.history()[0];
+  assert.equal(recovered.job.status,"unknown");
+  assert.ok(recovered.job.version[0]>running.job.version[0],
+    JSON.stringify([running.job.version,recovered.job.version]));
+  // A still-open page holding the pre-restart snapshot adopts unknown...
+  assert.equal(mergeMessages([running],[recovered])[0].job.status,"unknown");
+  // ...and a delayed pre-restart running response cannot revive it.
+  assert.equal(mergeMessages([recovered],[running])[0].job.status,"unknown");
+  second.store.close();
+  // Each further start increments the epoch again.
+  const third=setup(t,{},path);
+  assert.ok(third.history()[0].job.version[0]>recovered.job.version[0]);
+  third.store.close();
 });
