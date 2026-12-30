@@ -39,6 +39,14 @@ test("stale history responses never move a job backwards",()=>{
   const offer=(token,expiresAt)=>({id:"m",seq:1,job:{id:"j",status:"awaiting_owner",review:{available:true,token,expiresAt}}});
   assert.equal(mergeMessages([offer("new",2000)],[offer("old",1000)])[0].job.review.token,"new");
   assert.equal(mergeMessages([offer("old",1000)],[offer("new",2000)])[0].job.review.token,"new");
+  // A newer denial/expiry (higher server version, no expiry of its own) must
+  // not be overwritten by the older live offer it replaced...
+  const denied=version=>({id:"m",seq:1,job:{id:"j",status:"awaiting_owner",version,review:{available:false}}});
+  const live=version=>({id:"m",seq:1,job:{id:"j",status:"awaiting_owner",version,
+    review:{available:true,token:"t",expiresAt:9999}}});
+  assert.equal(mergeMessages([live(1)],[denied(2)])[0].job.review.available,false);
+  // ...and a delayed older denial must not kill a newer live offer.
+  assert.equal(mergeMessages([live(2)],[denied(1)])[0].job.review.available,true);
 });
 test("existing unsafe data modes and symlinks fail closed",{skip:process.platform==="win32"},()=>temporary(root=>{
   prepareDirectory(root);
