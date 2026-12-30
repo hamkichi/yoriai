@@ -1,0 +1,119 @@
+import { spawn } from "node:child_process";
+
+const maxOutputBytes = 8 * 1024 * 1024;
+
+export class CodexAdapterError extends Error {
+  constructor(code, exitCode) {
+    super(`Codex: ${code}`);
+    this.name = "CodexAdapterError";
+    this.code = code;
+    this.exitCode = exitCode;
+  }
+}
+
+function finalMessage(output) {
+  let message;
+  for (const line of output.split("\n")) {
+    if (!line.trim()) continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      throw new CodexAdapterError("INVALID_JSONL");
+    }
+    if (typeof event?.type !== "string") throw new CodexAdapterError("INVALID_JSONL");
+    if (event.type === "turn.failed") throw new CodexAdapterError("TURN_FAILED");
+    if (event.type !== "item.completed") continue;
+    if (typeof event.item?.type !== "string") throw new CodexAdapterError("INVALID_JSONL");
+    if (event.item.type === "agent_message") {
+      if (typeof event.item.text !== "string") throw new CodexAdapterError("INVALID_JSONL");
+      message = event.item.text;
+    }
+  }
+  if (!message?.trim()) throw new CodexAdapterError("NO_MESSAGE");
+  return message;
+}
+
+export function createCodexAdapter({
+  command = "codex", cwd, spawnImpl = spawn, timeoutMs = 120_000,
+} = {}) {
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
+    throw new RangeError("Invalid timeoutMs");
+  }
+
+  function run(args, input, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(new CodexAdapterError("CANCELLED"));
+      let child;
+      try {
+        child = spawnImpl(command, args, { cwd, shell: false, stdio: ["pipe", "pipe", "ignore"] });
+      } catch {
+        return reject(new CodexAdapterError("SPAWN_FAILED"));
+      }
+
+      const chunks = [];
+      let size = 0;
+      let done = false;
+      let inputFailed = false;
+      const cancel = () => stop("CANCELLED");
+      const timer = setTimeout(() => stop("TIMEOUT"), timeoutMs);
+      function cleanup() {
+        done = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
+      }
+      function stop(code) {
+        if (done) return;
+        cleanup();
+        reject(new CodexAdapterError(code));
+        child.kill("SIGKILL");
+      }
+
+      child.on("error", () => {
+        if (done) return;
+        cleanup();
+        reject(new CodexAdapterError("SPAWN_FAILED"));
+      });
+      // A failed CLI can close stdin early. Preserve its exit code on close.
+      child.stdin.on("error", () => { inputFailed = true; });
+      child.stdout.on("error", () => stop("IO_ERROR"));
+      child.stdout.on("data", chunk => {
+        if (done) return;
+        size += Buffer.byteLength(chunk);
+        if (size > maxOutputBytes) return stop("OUTPUT_LIMIT");
+        chunks.push(Buffer.from(chunk));
+      });
+      child.once("close", code => {
+        if (done) return;
+        cleanup();
+        if (code !== 0) return reject(new CodexAdapterError("EXIT", code));
+        if (inputFailed) return reject(new CodexAdapterError("IO_ERROR"));
+        try {
+          resolve(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+        } catch {
+          reject(new CodexAdapterError("INVALID_ENCODING"));
+        }
+      });
+      signal?.addEventListener("abort", cancel, { once: true });
+      if (signal?.aborted) return cancel();
+      child.stdin.end(input);
+    });
+  }
+
+  return {
+    async probe() {
+      try {
+        const version = (await run(["--version"])).trim();
+        return version ? { available: true, version } : { available: false };
+      } catch (error) {
+        if (!(error instanceof CodexAdapterError)) throw error;
+        return { available: false };
+      }
+    },
+    async send({ prompt, signal }) {
+      if (typeof prompt !== "string") throw new TypeError("Expected a string prompt");
+      const output = await run(["exec", "--json", "--ephemeral", "-s", "read-only", "-"], prompt, signal);
+      return finalMessage(output);
+    },
+  };
+}
