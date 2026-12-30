@@ -101,6 +101,31 @@ try {
     // Restart the actual Node process, retaining its temporary SQLite directory.
     await stop();await start();await page.reload();await count(page,102);
     assert.equal(await page.locator("ol li").last().getByText("資料 97",{exact:true}).count(),1);
+    for (const outcome of ["stop","complete","disconnect"]) {
+      await edit.fill("合成依頼");
+      await button(page,"宛先");
+      await page.getByRole("option",{name:"Codex (Mock)",exact:true}).click();
+      await button(page,"送信");
+      await shown(page.getByText(/未承認/));await fits(page);
+      await button(page,"今回だけ承認");
+      if(outcome==="stop") {
+        await button(page,"停止");await shown(page.getByText(/終了を確認中/));
+        await shown(page.getByText(/停止済み/));await count(page,103);
+      } else if(outcome==="disconnect") {
+        await shown(page.getByText(/応答中/));
+        await stop();await start();await page.reload();await count(page,106);
+        await shown(page.getByText(/結果は未確定です。自動再送しません/));
+        await shown(page.getByText(/実Codexは未接続/));
+        await fits(page);
+        const job=(await get(page,path+"?after=105")).messages[0].job;
+        assert.equal(job.status,"unknown");
+        assert.equal(job.billingSafety,"unknown");
+      } else {
+        await count(page,105);
+        await stop();await start();await page.reload();await count(page,105);
+        await shown(page.getByText("Codex (Mock) が依頼を受け取りました。",{exact:true}));
+      }
+    }
     const r=await page.request.get(origin+"/manifest.webmanifest");assert.equal((await r.json()).display,"standalone");
     await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
     assert.deepEqual(await page.evaluate(async()=>({caches:await caches.keys(),storage:localStorage.length,session:sessionStorage.length})),
@@ -109,7 +134,7 @@ try {
     await stop();await page.reload({waitUntil:"domcontentloaded"});await shown(page.getByRole("heading",{name:"Hubに接続できません"}));
     assert.equal(await page.getByText("資料 97",{exact:true}).count(),0);await start();
     assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
-    console.log("PASS "+width+"px: create, literal @, keyboard target, retry, refusal, pagination, reload, process restart, no external request");
+    console.log("PASS "+width+"px: create, literal @, keyboard target, retry, refusal, pagination, reload, process restart, Codex Mock approval/stop/reply/unknown, no external request");
     await page.close();
   }
 } finally {
