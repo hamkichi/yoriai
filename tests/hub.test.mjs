@@ -1,0 +1,116 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { openStore } from "../apps/hub/store.mjs";
+import { createHubServer } from "../apps/hub/http.mjs";
+
+const roomInput={name:" 試験室 ",requestId:"room-1"};
+async function temporary(fn) {
+  const dir=await mkdtemp(join(tmpdir(),"yoriai-hub-test-"));
+  try {await fn(join(dir,"test.sqlite"));} finally {await rm(dir,{recursive:true,force:true});}
+}
+async function fixture(path,fn) {
+  const store=openStore(path),s=createHubServer(store).listen(0,"127.0.0.1");
+  try {
+    await once(s,"listening");
+    const origin="http://127.0.0.1:"+s.address().port;
+    const get=async(path,headers)=>fetch(origin+path,{headers});
+    const post=async(path,payload,overrides={})=>fetch(origin+path,{method:"POST",
+      headers:{"Content-Type":"application/json",Origin:origin,...overrides},
+      body:typeof payload==="string"?payload:JSON.stringify(payload)});
+    await fn({get,post,origin});
+  } finally {await new Promise(resolve=>s.close(resolve));store.close();}
+}
+const api="/api/rooms";
+test("SQLite reopens with rooms, history and stable idempotent replays",()=>temporary(async path=>{
+  let room,msg;
+  await fixture(path,async({post,get})=>{
+    const create=await post(api,roomInput);assert.equal(create.status,201);
+    room=(await create.json()).room;assert.equal(room.name,"試験室");
+    assert.equal((await post(api,{...roomInput,name:"different"})).status,409);
+    const people=(await (await get(api+"/"+room.id+"/members")).json()).members;
+    assert.equal(people.length,3);
+    const target=people[1].id;
+    msg={requestId:"inv-1",text:" 作成して ",targets:[target,target]};
+    const sent=await post(api+"/"+room.id+"/messages",msg);
+    assert.equal(sent.status,201);
+    const res=await sent.json();assert.deepEqual(res.messages.map(m=>m.seq),[1,2]);
+    assert.deepEqual(res.messages.map(m=>m.kind),["human","mock"]);
+    assert.equal(res.messages[1].replyTo,res.messages[0].id);
+    assert.deepEqual(res.messages[0].targets,[target]);
+    msg.targets=[target];msg.text=msg.text.trim();
+    await post(api+"/"+room.id+"/messages",{requestId:"inv-2",text:"@reviewer",targets:[]});
+  });
+  await fixture(path,async({post,get})=>{
+    assert.deepEqual((await (await get(api)).json()).rooms,[room]);
+    assert.equal((await post(api,roomInput)).status,200);
+    const path=api+"/"+room.id+"/messages";
+    const again=await post(path,msg);assert.equal(again.status,200);
+    const replay=await again.json();assert.equal(replay.duplicate,true);
+    assert.deepEqual(replay.messages.map(m=>m.seq),[1,2]);
+    assert.equal((await post(path,{...msg,text:"other"})).status,409);
+    const history=await (await get(path)).json();
+    assert.equal(history.messages.length,3);assert.deepEqual(history.messages.slice(0,2),replay.messages);
+    assert.equal(history.messages[2].kind,"human");
+    const p=await (await get(path+"?limit=2")).json();assert.equal(p.hasMore,true);
+    const tail=await (await get(path+"?after="+p.after)).json();assert.deepEqual(tail.messages,[history.messages[2]]);
+  });
+}));
+test("room scope, unknown targets and actor claims reject without partial writes",()=>fixture(":memory:",async({post,get})=>{
+  const first=(await (await post(api,roomInput)).json()).room;
+  const second=(await (await post(api,{name:"別室",requestId:"room-2"})).json()).room;
+  const a=api+"/"+first.id,b=api+"/"+second.id;
+  const members=(await (await get(a+"/members")).json()).members;
+  const send={text:"hello",requestId:"s",targets:[members[1].id,members[2].id]};
+  assert.equal((await post(a+"/messages",send)).status,201);
+  assert.equal((await post(b+"/messages",send)).status,400);
+  assert.equal((await post(b+"/messages",{...send,targets:[],senderId:"owner"})).status,400);
+  assert.equal((await post(b+"/messages",{...send,targets:["owner"]})).status,400);
+  assert.deepEqual((await (await get(b+"/messages")).json()).messages,[]);
+  assert.equal((await post(b+"/messages",{...send,targets:[]})).status,201);
+  assert.equal((await (await get(a+"/messages")).json()).messages.length,3);
+  assert.equal((await (await get(b+"/messages")).json()).messages.length,1);
+}));
+test("concurrent requests create one group of messages",()=>fixture(":memory:",async({post,get})=>{
+  const room=(await (await post(api,roomInput)).json()).room;
+  const path=api+"/"+room.id+"/messages",input={requestId:"same",text:"one",targets:[room.id+":writer"]};
+  const replies=await Promise.all([post(path,input),post(path,input),post(path,input)]);
+  assert.deepEqual(replies.map(r=>r.status).sort(),[200,200,201]);
+  assert.equal((await (await get(path)).json()).messages.length,2);
+}));
+test("Host, Origin and input boundary; no mutation on rejection",()=>fixture(":memory:",async({get,post,origin})=>{
+  assert.equal((await get("/healthz")).status,200);
+  // node:http exposes an explicit Host override independently of fetch defaults.
+  const {request}=await import("node:http");
+  const hostStatus=await new Promise((resolve,reject)=>{
+    const q=request(origin+"/healthz",{headers:{Host:"elsewhere.invalid"}},r=>{r.resume();resolve(r.statusCode);});
+    q.once("error",reject);q.end();
+  });
+  assert.equal(hostStatus,403);
+  assert.equal((await post(api,roomInput,{Origin:"null"})).status,403);
+  assert.equal((await get(api,{Origin:"https://other.invalid"})).status,403);
+  assert.equal((await post(api,roomInput,{"Content-Type":"text/plain"})).status,415);
+  assert.equal((await post(api,"x".repeat(17000))).status,413);
+  assert.equal((await post(api,"{bad")).status,400);
+  for(const invalid of [null,[],{name:"",requestId:"x"},{...roomInput,requester:"other"},{...roomInput,requestId:"／"}])
+    assert.equal((await post(api,invalid)).status,400);
+  assert.deepEqual((await (await get(api)).json()).rooms,[]);
+}));
+test("invalid pagination or missing room fail closed",()=>fixture(":memory:",async({get,post})=>{
+  const room=(await (await post(api,roomInput)).json()).room;
+  for(const query of ["after=-1","limit=0","limit=101","limit=2&limit=3","x=0","after=9999999999999999"])
+    assert.equal((await get(api+"/"+room.id+"/messages?"+query)).status,400);
+  assert.equal((await get(api+"/00000000-0000-0000-0000-000000000000/messages")).status,404);
+}));
+test("unrelated SQLite database and newer schema are left intact",()=>temporary(async path=>{
+  const foreign=new DatabaseSync(path);foreign.exec("CREATE TABLE example(id INTEGER)");foreign.close();
+  assert.throws(()=>openStore(path),/unsupported_database/);
+  const check=new DatabaseSync(path);assert.equal(check.prepare("PRAGMA application_id").get().application_id,0);
+  assert.equal(check.prepare("SELECT name FROM sqlite_schema").get().name,"example");
+  check.exec("PRAGMA user_version=999");check.close();
+  assert.throws(()=>openStore(path),/unsupported_database/);
+}));

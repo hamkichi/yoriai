@@ -1,0 +1,15 @@
+services:
+  hub:
+    build: .
+    command: ["node", "apps/hub/main.mjs", "--compose-listen"]
+    ports:
+      - "127.0.0.1:4318:4318"
+    volumes:
+      - hub-data:/app/data/hub
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  hub-data:

@@ -1,0 +1,66 @@
+import { createServer } from "node:http";
+import { HubError } from "./store.mjs";
+
+const MAX_BYTES=16384;
+const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff",
+  "Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'",
+  "Cross-Origin-Resource-Policy":"same-origin","Content-Type":"application/json; charset=utf-8"};
+function json(res,status,data) { res.writeHead(status,headers); res.end(JSON.stringify(data)); }
+async function body(req) {
+  if(req.headers["content-type"]!=="application/json") throw new HubError(415,"json_required");
+  if(Number(req.headers["content-length"])>MAX_BYTES) {req.resume();throw new HubError(413,"too_large");}
+  // Drain, but never retain more than MAX_BYTES; discard excess as received.
+  const bytes=await new Promise((resolve,reject)=>{
+    const chunks=[]; let length=0;
+    req.on("data",chunk=>{
+      length+=chunk.length;
+      if(length>MAX_BYTES) {chunks.length=0; reject(new HubError(413,"too_large"));return;}
+      chunks.push(chunk);
+    });
+    req.once("end",()=>{if(length<=MAX_BYTES)resolve(Buffer.concat(chunks));});
+    req.once("error",reject);
+  });
+  try { return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes)); }
+  catch { throw new HubError(400,"invalid_json"); }
+}
+function page(query) {
+  for(const key of query.keys()) {
+    if(!["after","limit"].includes(key)||query.getAll(key).length!==1) throw new HubError(400,"invalid_page");
+  }
+  const a=query.get("after")??"0",l=query.get("limit")??"50";
+  if(!/^\d{1,16}$/.test(a)||!/^\d{1,3}$/.test(l)) throw new HubError(400,"invalid_page");
+  return [Number(a),Number(l)];
+}
+export function createHubServer(store) {
+  return createServer({requestTimeout:10_000,headersTimeout:5_000,maxHeaderSize:8192},async(req,res)=>{
+    try {
+      const host=req.headers.host,port=req.socket.localPort;
+      if(!["127.0.0.1:"+port,"localhost:"+port].includes(host)) throw new HubError(403,"host_not_allowed");
+      const origin="http://"+host;
+      if(req.headers["sec-fetch-site"]==="cross-site" ||
+         (req.headers.origin!==undefined && req.headers.origin!==origin) ||
+         (req.method==="POST" && req.headers.origin!==origin)) throw new HubError(403,"origin_not_allowed");
+      if(!req.url?.startsWith("/")||req.url.startsWith("//")||req.url.includes("\\")) throw new HubError(400,"invalid_path");
+      const url=new URL(req.url,origin), path=url.pathname, post=req.method==="POST", get=req.method==="GET";
+      if(!post&&!get) throw new HubError(405,"method_not_allowed");
+      if(get && path==="/healthz" && !url.search) return json(res,200,{ok:true,mode:"mock-local"});
+      if(path==="/api/rooms" && !url.search) {
+        if(get) return json(res,200,{rooms:store.rooms()});
+        const out=store.createRoom(await body(req));
+        return json(res,out.duplicate?200:201,out);
+      }
+      const route=/^\/api\/rooms\/([0-9a-f-]{36})\/(members|messages)$/.exec(path);
+      if(!route) throw new HubError(404,"not_found");
+      const [,id,resource]=route;
+      if(resource==="members" && get && !url.search) return json(res,200,{members:store.members(id)});
+      if(resource==="messages" && get) return json(res,200,store.history(id,...page(url.searchParams)));
+      if(resource==="messages" && post && !url.search) {
+        const out=store.send(id,await body(req)); return json(res,out.duplicate?200:201,out);
+      }
+      throw new HubError(400,"invalid_request");
+    } catch(error) {
+      if(res.destroyed||res.headersSent)return;
+      json(res,error instanceof HubError?error.status:500,{error:error instanceof HubError?error.code:"hub_error"});
+    }
+  });
+}
