@@ -4,7 +4,9 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { CodexAdapterError, createCodexAdapter } from "../packages/codex-adapter/index.mjs";
 
-function mockAdapter(timeoutMs) {
+const approved = { executionApproved: true, authConfirmed: true, costConfirmed: true };
+
+function mockAdapter(options = approved) {
   const calls = [];
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(),
@@ -13,7 +15,7 @@ function mockAdapter(timeoutMs) {
     kill(signal) { this.kills.push(signal); },
   });
   const adapter = createCodexAdapter({
-    command: "/mock/codex", cwd: "/workspace", timeoutMs,
+    command: "/mock/codex", cwd: "/workspace", ...options,
     spawnImpl(...args) {
       calls.push(args);
       return child;
@@ -26,6 +28,22 @@ const message = text => JSON.stringify({
   type: "item.completed", item: { type: "agent_message", text },
 });
 const failure = code => error => error instanceof CodexAdapterError && error.code === code;
+
+for (const [name, options, code] of [
+  ["default settings", {}, "EXECUTION_NOT_APPROVED"],
+  ["missing approval", { authConfirmed: true, costConfirmed: true }, "EXECUTION_NOT_APPROVED"],
+  ["non-boolean approval", { ...approved, executionApproved: "true" }, "EXECUTION_NOT_APPROVED"],
+  ["missing cwd", { ...approved, cwd: undefined }, "CWD_REQUIRED"],
+  ["blank cwd", { ...approved, cwd: " " }, "CWD_REQUIRED"],
+  ["unknown auth", { ...approved, authConfirmed: undefined }, "AUTH_OR_COST_UNKNOWN"],
+  ["unknown cost", { ...approved, costConfirmed: "unknown" }, "AUTH_OR_COST_UNKNOWN"],
+]) {
+  test(`send rejects ${name} without spawning`, async () => {
+    const { adapter, calls } = mockAdapter(options);
+    await assert.rejects(adapter.send({ prompt: "hello" }), failure(code));
+    assert.equal(calls.length, 0);
+  });
+}
 
 test("send passes prompt only via stdin and returns the last completed message", async () => {
   const { adapter, child, calls } = mockAdapter();
@@ -75,8 +93,29 @@ for (const [output, code] of [
   });
 }
 
+const completed = '{"type":"turn.completed"}';
+for (const [name, events, code] of [
+  ["missing terminal", [], "INCOMPLETE_TURN"],
+  ["duplicate terminal", [completed, completed], "UNKNOWN_TURN"],
+  ["late message", [completed, message("late")], "UNKNOWN_TURN"],
+  ["late failure", [completed, '{"type":"turn.failed"}'], "UNKNOWN_TURN"],
+  ["late metadata", [completed, '{"type":"thread.started"}'], "UNKNOWN_TURN"],
+  ["unknown terminal", ['{"type":"turn.cancelled"}', completed], "UNKNOWN_TURN"],
+  ["failure before completion", ['{"type":"turn.failed"}', completed], "TURN_FAILED"],
+  ["error before completion", ['{"type":"error"}', completed], "TURN_FAILED"],
+]) {
+  test(`rejects ${name} without retrying`, async () => {
+    const { adapter, child, calls } = mockAdapter();
+    const result = adapter.send({ prompt: "hello" });
+    child.stdout.end([message("partial"), ...events].join("\n"));
+    child.emit("close", 0);
+    await assert.rejects(result, failure(code));
+    assert.equal(calls.length, 1);
+  });
+}
+
 test("timeout kills an unresponsive process", async () => {
-  const { adapter, child } = mockAdapter(10);
+  const { adapter, child } = mockAdapter({ ...approved, timeoutMs: 10 });
   await assert.rejects(adapter.send({ prompt: "hello" }), failure("TIMEOUT"));
   assert.deepEqual(child.kills, ["SIGKILL"]);
 });
@@ -98,7 +137,7 @@ test("pre-aborted send never spawns", async () => {
 });
 
 test("probe returns CLI version", async () => {
-  const { adapter, child, calls } = mockAdapter();
+  const { adapter, child, calls } = mockAdapter({});
   const result = adapter.probe();
   assert.deepEqual(calls[0][1], ["--version"]);
   child.stdout.end("codex-cli 1.2.3\n");
