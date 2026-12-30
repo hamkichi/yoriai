@@ -1,0 +1,22 @@
+:root {
+  color-scheme:light;
+  --bg:#F5F0E6; --surface:#FBF8F1; --inset:#EDE5D5; --ink:#23201B; --muted:#6B6455;
+  --indigo:#1F4E79; --mine:#DCE7F0; --alert:#C73E2C; --rule:#D8CFBB;
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:20px; --s6:24px; --s8:32px; --s10:40px; --s12:48px;
+  --r-sm:4px; --r-control:8px; --r-bubble:12px; --border:1px solid var(--rule);
+  --small:0.8rem; --body:15px; --title:clamp(1.4rem,3vw,2rem); --subtitle:1.2rem; --brand:1.6rem;
+  --nav:clamp(14rem,22vw,20rem); --read:54rem; --column:clamp(1rem,4vw,4rem); --dialog:27rem;
+  --mincho:"Hiragino Mincho ProN","Yu Mincho","Noto Serif JP",serif; --sans:"Hiragino Sans","Noto Sans JP","Yu Gothic",system-ui,sans-serif;
+  --motion:150ms;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:var(--body)/1.6 var(--sans)}
+h1,h2,p{margin:0}h1,h2{font-family:var(--mincho);line-height:1.35}
+h1{font-size:var(--title)}h2{font-size:var(--subtitle)}
+button,input,textarea{font:inherit;color:inherit}
+button{display:inline-flex;align-items:center;justify-content:center;gap:var(--s2);min-height:var(--s10);border:var(--border);border-radius:var(--r-control);padding:var(--s2) var(--s3);background:var(--surface);cursor:pointer;transition:background-color var(--motion)}
+button:hover:not(:disabled){background:var(--inset)}button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:2px solid var(--indigo);outline-offset:2px}
+svg{flex:none}input,textarea{background:var(--surface);border:var(--border);border-radius:var(--r-control);padding:var(--s2) var(--s3);width:100%}
+small{font-size:var(--small)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
