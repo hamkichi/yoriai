@@ -1,0 +1,117 @@
+// Build first. The test owns its temporary DB; a busy native port fails without touching its occupant.
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { chromium } from "playwright";
+
+const origin="http://127.0.0.1:4318", dir=mkdtempSync(join(tmpdir(),"yoriai-browser-"));
+let child, browser;
+async function start() {
+  child=spawn(process.execPath,["apps/hub/main.mjs","--data-dir",dir],{stdio:["ignore","pipe","pipe"]});
+  await new Promise((resolve,reject)=>{
+    child.once("error",reject);child.once("exit",()=>reject(new Error("Hub did not start (port 4318 may be busy)")));
+    child.stdout.once("data",data=>data.toString().includes("127.0.0.1:4318")?resolve():reject(new Error("unexpected Hub startup")));
+  });
+}
+async function stop() {
+  if(!child||child.exitCode!==null||child.signalCode)return;
+  const exited=once(child,"exit");child.kill("SIGTERM");await exited;
+}
+async function button(page,name) {return page.getByRole("button",{name,exact:true}).filter({visible:true}).first().click();}
+async function shown(locator) {await locator.waitFor({state:"visible",timeout:8000});}
+async function count(page,n) {await page.waitForFunction(n=>document.querySelectorAll("ol li").length===n,n,{timeout:8000});}
+async function fits(page) {
+  const layout=await page.evaluate(()=>({doc:document.documentElement.scrollWidth,w:innerWidth,
+    main:document.querySelector("main").getBoundingClientRect().right,
+    send:document.querySelector("#message")?.getBoundingClientRect().right??0}));
+  assert.ok(layout.doc<=layout.w && layout.main<=layout.w+1 && layout.send<=layout.w+1,JSON.stringify(layout));
+}
+async function makeRoom(page,width,name) {
+  const visible=page.getByRole("button",{name:"部屋を作る",exact:true}).filter({visible:true});
+  if(!(await visible.count()) && width<700)await button(page,"部屋一覧");
+  await button(page,"部屋を作る");
+  const input=page.getByLabel("部屋の名前");
+  await shown(input);
+  assert.equal(await input.evaluate(e=>e===document.activeElement),true);
+  await input.fill(name);await button(page,"作成する");
+  await shown(page.getByRole("heading",{name,exact:true}));await shown(page.getByLabel("メッセージ",{exact:true}));
+  await page.waitForFunction(()=>!document.querySelector("#message").disabled);
+}
+async function get(page,path) {
+  const r=await page.request.get(origin+path);assert.equal(r.status(),200);return r.json();
+}
+try {
+  await start();
+  browser=await chromium.launch({headless:true,...(process.argv[2]?{executablePath:process.argv[2]}:{})});
+  console.log("Chromium",browser.version());
+  for(const width of [320,390,1280]){
+    const page=await browser.newPage({viewport:{width,height:800}}),external=[],errors=[];
+    // Record before the initial navigation. Block any unexpected outgoing page request.
+    page.context().on("request",r=>{if(new URL(r.url()).origin!==origin)external.push(r.url());});
+    await page.context().route("**/*",r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+    page.on("pageerror",e=>errors.push(e.message));
+    await page.goto(origin);
+    await page.waitForFunction(()=>document.querySelector("h1")&&![...document.querySelectorAll("button")].filter(b=>b.textContent==="部屋を作る").every(b=>b.disabled));
+    await makeRoom(page,width,"談話室 "+width);
+    await fits(page);
+    const edit=page.getByLabel("メッセージ",{exact:true}),list=page.getByRole("listbox",{name:"宛先の候補"});
+    // Starting a literal @ may suggest a recipient but must not steal focus or dispatch.
+    await edit.focus();await edit.press("@");await shown(list);
+    assert.equal(await edit.evaluate(e=>e===document.activeElement),true);
+    await edit.pressSequentially("writer");await edit.press("Enter");await edit.pressSequentially(" <b>plain</b>");
+    await button(page,"送信");await count(page,1);
+    assert.equal(await page.locator("ol b").count(),0);
+    await edit.fill("案を見てください");
+    await button(page,"宛先");await shown(list);await list.press("ArrowDown");await list.press("Enter");
+    await shown(page.getByRole("button",{name:"レビュー係 (Mock)を宛先から外す"}));
+    await edit.press("Control+Enter");await count(page,3);
+    assert.match(await page.locator("ol li").last().innerText(),/レビュー係.*受け取り/);
+    const id=new URL(page.url()).hash.slice(1),path="/api/rooms/"+id+"/messages";
+    const rows=(await get(page,path)).messages;assert.deepEqual(rows[0].targets,[]);assert.deepEqual(rows[1].targets,[id+":reviewer"]);
+    // The browser loses the response AFTER the real Hub has committed it.
+    let attempts=[], release;
+    const hold=new Promise(resolve=>{release=resolve;});
+    await page.route("**"+path,async route=>{
+      if(route.request().method()!=="POST")return route.continue();
+      attempts.push(route.request().postDataJSON());
+      if(attempts.length===1){await hold;assert.equal((await route.fetch()).status(),201);await route.abort("failed");}
+      else await route.continue();
+    });
+    await edit.fill("配達の確認");await button(page,"送信");await shown(page.getByRole("button",{name:"送信中…"}));
+    assert.equal(await page.getByRole("button",{name:"送信中…"}).isDisabled(),true);await edit.press("Control+Enter");release();
+    await shown(page.getByRole("alert"));
+    assert.match(await page.getByRole("alert").innerText(),/未確定/);assert.equal(await edit.isEditable(),false);
+    assert.equal(attempts.length,1);await button(page,"同じ内容で確認");await count(page,4);
+    assert.deepEqual(attempts,[attempts[0],attempts[0]]);
+    await shown(page.getByText("保存済みの送信を確認しました。",{exact:true}));
+    await page.unroute("**"+path);
+    await page.route("**"+path,route=>route.request().method()==="POST"?route.fulfill({status:429,contentType:"application/json",body:'{"error":"message_limit"}'}):route.continue());
+    await edit.fill("断られた発言");await button(page,"送信");await shown(page.getByText(/上限に達しました/));
+    assert.equal(await edit.inputValue(),"断られた発言");await count(page,4);await page.unroute("**"+path);
+    await page.reload();await count(page,4);assert.equal(await edit.inputValue(),"");
+    // Page through the Hub boundary. Synthetic rows deliberately bypass repetitive UI entry.
+    for(let i=0;i<98;i++){
+      const r=await page.request.post(origin+path,{headers:{Origin:origin},data:{requestId:"page-"+i,text:"資料 "+i,targets:[]}});
+      assert.equal(r.status(),201);
+    }
+    await page.reload();await count(page,102);await fits(page);
+    // Restart the actual Node process, retaining its temporary SQLite directory.
+    await stop();await start();await page.reload();await count(page,102);
+    assert.equal(await page.locator("ol li").last().getByText("資料 97",{exact:true}).count(),1);
+    const r=await page.request.get(origin+"/manifest.webmanifest");assert.equal((await r.json()).display,"standalone");
+    await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
+    assert.deepEqual(await page.evaluate(async()=>({caches:await caches.keys(),storage:localStorage.length,session:sessionStorage.length})),
+      {caches:[],storage:0,session:0});
+    await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
+    await stop();await page.reload({waitUntil:"domcontentloaded"});await shown(page.getByRole("heading",{name:"Hubに接続できません"}));
+    assert.equal(await page.getByText("資料 97",{exact:true}).count(),0);await start();
+    assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
+    console.log("PASS "+width+"px: create, literal @, keyboard target, retry, refusal, pagination, reload, process restart, no external request");
+    await page.close();
+  }
+} finally {
+  try{await browser?.close();}finally{await stop();rmSync(dir,{recursive:true,force:true});}
+}

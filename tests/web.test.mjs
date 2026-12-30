@@ -1,0 +1,55 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { once } from "node:events";
+import { createHubServer } from "../apps/hub/http.mjs";
+import { openStore } from "../apps/hub/store.mjs";
+import { webFiles } from "../apps/hub/web.mjs";
+import { prepareDirectory } from "../apps/hub/data-dir.mjs";
+import { mergeMessages } from "../apps/web/src/api.mjs";
+
+function temporary(fn) {
+  const path=mkdtempSync(join(tmpdir(),"yoriai-web-test-"));
+  try{return fn(path);}finally{rmSync(path,{recursive:true,force:true});}
+}
+test("only known production assets are served",()=>temporary(root=>{
+  const assets=join(root,"assets");mkdirSync(assets);
+  for(const name of ["index.html","icon.svg","manifest.webmanifest","sw.js","private","assets/ok-1.css","assets/readme.txt","assets/a.map"])writeFileSync(join(root,name),"ok");
+  const files=webFiles(root);
+  assert.deepEqual([...files.keys()].sort(),["/","/assets/ok-1.css","/icon.svg","/manifest.webmanifest","/sw.js"]);
+}));
+test("message reconciliation de-duplicates an idempotent retry and orders by sequence",()=>{
+  const a={id:"a",seq:1},b={id:"b",seq:2};
+  assert.deepEqual(mergeMessages([b],[a,b]),[a,b]);
+});
+test("existing unsafe data modes and symlinks fail closed",{skip:process.platform==="win32"},()=>temporary(root=>{
+  prepareDirectory(root);
+  chmodSync(root,0o755);assert.throws(()=>prepareDirectory(root));chmodSync(root,0o700);
+  const db=join(root,"hub.sqlite");writeFileSync(db,"synthetic");chmodSync(db,0o644);assert.throws(()=>prepareDirectory(root));chmodSync(db,0o600);
+  symlinkSync(join(root,"absent"),db+"-wal");assert.throws(()=>prepareDirectory(root));
+}));
+
+test("static UI and API share origin guards, no-store and no wildcard fallback",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"yoriai-ui-route-"));
+  const db=openStore(":memory:");
+  let server;
+  try {
+    mkdirSync(join(root,"assets"));
+    for(const file of ["index.html","sw.js","manifest.webmanifest","icon.svg"])writeFileSync(join(root,file),"fixture");
+    server=createHubServer(db,{webRoot:root}).listen(0,"127.0.0.1");
+    await once(server,"listening");
+    const base="http://127.0.0.1:"+server.address().port, rootPage=await fetch(base);
+    assert.equal(rootPage.status,200);assert.match(rootPage.headers.get("content-type"),/^text\/html/);
+    assert.match(rootPage.headers.get("content-security-policy"),/frame-ancestors 'none'/);
+    assert.equal(rootPage.headers.get("cache-control"),"no-store");
+    const rooms=await fetch(base+"/api/rooms");assert.equal(rooms.headers.get("cache-control"),"no-store");
+    for(const path of ["/package.json","/data/hub/hub.sqlite","/assets/absent.js","/private"])
+      assert.equal((await fetch(base+path)).status,404);
+    assert.equal((await fetch(base,{headers:{Origin:"https://elsewhere.invalid"}})).status,403);
+    assert.equal((await fetch(base+"/sw.js",{headers:{"Sec-Fetch-Site":"cross-site"}})).status,403);
+  } finally {
+    if(server)await new Promise(done=>server.close(done));db.close();rmSync(root,{recursive:true,force:true});
+  }
+});

@@ -1,6 +1,8 @@
 import { createServer } from "node:http";
 import { HubError } from "./store.mjs";
 
+import { serveWeb, webFiles } from "./web.mjs";
+
 const MAX_BYTES=16384;
 const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff",
   "Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'",
@@ -31,7 +33,8 @@ function page(query) {
   if(!/^\d{1,16}$/.test(a)||!/^\d{1,3}$/.test(l)) throw new HubError(400,"invalid_page");
   return [Number(a),Number(l)];
 }
-export function createHubServer(store) {
+export function createHubServer(store, options={}) {
+  const files=webFiles(options.webRoot);
   return createServer({requestTimeout:10_000,headersTimeout:5_000,maxHeaderSize:8192},async(req,res)=>{
     try {
       const host=req.headers.host,port=req.socket.localPort;
@@ -43,6 +46,7 @@ export function createHubServer(store) {
       if(!req.url?.startsWith("/")||req.url.startsWith("//")||req.url.includes("\\")) throw new HubError(400,"invalid_path");
       const url=new URL(req.url,origin), path=url.pathname, post=req.method==="POST", get=req.method==="GET";
       if(!post&&!get) throw new HubError(405,"method_not_allowed");
+      if(get && files.has(req.url)) return serveWeb(res,files.get(req.url));
       if(get && path==="/healthz" && !url.search) return json(res,200,{ok:true,mode:"mock-local"});
       if(path==="/api/rooms" && !url.search) {
         if(get) return json(res,200,{rooms:store.rooms()});
