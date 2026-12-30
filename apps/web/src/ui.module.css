@@ -46,3 +46,4 @@
   .mobile{display:inline-flex;flex:none;font-size:var(--small)}.sideNote{display:none}
   .top{padding:var(--s2) var(--s4)}.messages li{max-width:95%}.eyebrow{display:none}
 }
+.job{overflow-wrap:anywhere}.job button{margin:var(--s1) var(--s1) 0 0;font-size:var(--small)}
