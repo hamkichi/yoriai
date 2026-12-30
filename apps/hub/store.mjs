@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
+import { closeSync, linkSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { codexJobs, jobsSchema } from "./codex.mjs";
 import { route } from "../../packages/router/index.mjs";
 
@@ -29,8 +30,71 @@ const schema = `
     canonical TEXT NOT NULL, firstSeq INTEGER NOT NULL, lastSeq INTEGER NOT NULL,
     PRIMARY KEY(roomId,requestId)) STRICT;
 `;
+// Single ownership of the data file, taken before the database is opened:
+// startup recovery (running/stopping -> unknown) and schema migration must
+// never run while another Hub process is alive on the same data, or a failed
+// second start would destroy the first process's live jobs. The lock file
+// carries the owner pid; a lock left by a dead process (forced kill) is
+// reclaimed so the next start can still perform unknown-recovery.
+function acquireOwnership(path) {
+  if (path === ":memory:") return () => {};
+  const lock = path + ".lock";
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      const fd = openSync(lock, "wx", 0o600);
+      writeSync(fd, process.pid + "\n");
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        try { closeSync(fd); } catch {}
+        try {
+          if (readFileSync(lock, "utf8").trim() === String(process.pid)) unlinkSync(lock);
+        } catch {}
+      };
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+    let stat, pid = NaN;
+    try {
+      stat = lstatSync(lock);
+      if (!stat.isFile()) throw new Error("hub_already_running");
+      pid = Number(readFileSync(lock, "utf8").trim());
+    } catch (error) {
+      if (error.code === "ENOENT") continue;
+      throw error;
+    }
+    if (Number.isInteger(pid) && pid > 0) {
+      let alive = false;
+      try { process.kill(pid, 0); alive = true; }
+      catch (error) { alive = error.code === "EPERM"; }
+      if (alive) throw new Error("hub_already_running");
+    } else if (Date.now() - stat.mtimeMs < 2000) {
+      // A concurrent starter may have created the lock but not written its
+      // pid yet; wait briefly instead of stealing it.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      continue;
+    }
+    // Reclaim atomically: renaming moves exactly the file we inspected, so a
+    // fresh lock created in the meantime is restored, never deleted.
+    const trash = lock + ".stale-" + process.pid + "-" + attempt;
+    try { renameSync(lock, trash); } catch { continue; }
+    try {
+      const moved = Number(readFileSync(trash, "utf8").trim());
+      if (moved !== pid && Number.isInteger(moved) && moved > 0) {
+        try { linkSync(trash, lock); } catch {}
+        throw new Error("hub_already_running");
+      }
+    } finally { try { unlinkSync(trash); } catch {} }
+  }
+  throw new Error("hub_already_running");
+}
 export function openStore(path, mockOptions) {
-  const db = new DatabaseSync(path);
+  const release = acquireOwnership(path);
+  let db;
+  try {
+    db = new DatabaseSync(path);
+  } catch (error) { release(); throw error; }
   function tx(fn) {
     db.exec("BEGIN IMMEDIATE");
     try { const result=fn(); db.exec("COMMIT"); return result; }
@@ -51,7 +115,7 @@ export function openStore(path, mockOptions) {
       db.exec("UPDATE codex_jobs SET status='unknown' WHERE status IN ('running','stopping')");
     });
     db.exec("PRAGMA journal_mode=WAL");
-  } catch(error) { db.close(); throw error; }
+  } catch(error) { db.close(); release(); throw error; }
 
   const getRoom = db.prepare("SELECT id,name,createdAt FROM rooms WHERE id=?");
   function requireRoom(id) { return getRoom.get(id) ?? reject(404,"room_not_found"); }
@@ -63,7 +127,7 @@ export function openStore(path, mockOptions) {
     return message;
   }
   return {
-    close(){ codex.close(); if (db.isOpen) db.close(); },
+    close(){ codex.close(); if (db.isOpen) db.close(); release(); },
     act:(...args)=>codex.act(...args),
     rooms:()=>db.prepare("SELECT id,name,createdAt FROM rooms ORDER BY rowid").all(),
     createRoom(input) {
