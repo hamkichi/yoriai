@@ -8,6 +8,7 @@
   },
   "scripts": {
     "build": "vite build apps/web --outDir ../../dist/web --emptyOutDir",
+    "prestart": "node scripts/check-preview.mjs",
     "start": "node apps/hub/main.mjs",
     "test": "node --test tests/*.test.mjs",
     "test:e2e": "node tests/web.e2e.mjs",
