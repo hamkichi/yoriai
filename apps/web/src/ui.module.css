@@ -51,3 +51,5 @@
 .dialog select{display:block;width:100%;max-width:100%;font:inherit;margin-bottom:var(--s3)}
 .dialog textarea{width:100%;resize:vertical}.bridgePreview dd{margin:0 0 var(--s2);white-space:pre-wrap;overflow-wrap:anywhere}
 .bridgePreview dt{font-size:var(--small);color:var(--muted)}.dialog{overflow-wrap:anywhere}
+
+.reviewRow{padding:var(--s2) 0;border-top:var(--border)}.reviewRow p{margin:var(--s1) 0}

@@ -1,3 +1,4 @@
+import {ReviewBoard} from "./ReviewBoard.jsx";
 import {ManualMuse} from "./ManualMuse.jsx";
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -187,6 +188,7 @@ function Conversation({room,setLocked}) {
       <div className={s.bubble}>{m.targets.length>0&&<div className={s.to}>{m.targets.map(t=>"@"+(names[t]??"参加者")).join("、")}</div>}{m.text}</div>{m.job&&<Job message={m} onUpdate={setLog}/>}</li>)}</ol>}
     </section><section className={s.composer} aria-label="発言を書く">
       <div className={s.tools}><button ref={openButton} aria-haspopup="listbox" aria-expanded={pick} onClick={()=>openPicker()} disabled={!ready||lock||!candidates.length}><Icon as={AtSign}/>宛先</button>
+        <ReviewBoard room={room} log={log} disabled={!ready||lock} onHistory={()=>setReload(n=>n+1)}/>
         <ManualMuse room={room} log={log} disabled={!ready||lock} onImport={rows=>rows?setLog(prev=>mergeMessages(prev,rows)):setReload(n=>n+1)}/>
         {targets.map(t=><button key={t} disabled={lock} className={s.chip} aria-label={names[t]+"を宛先から外す"} onClick={()=>setTargets(targets.filter(v=>v!==t))}><Icon as={Check}/>{names[t]}<Icon as={X}/></button>)}
       </div>

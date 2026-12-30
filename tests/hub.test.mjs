@@ -139,3 +139,68 @@ test("manual imports persist with owner provenance; never route or accept recipi
     assert.equal(messages[0].text,payload.text);
   });
 }));
+
+test("roles are room-local presentation only; review sources and recipients must be explicit",()=>fixture(":memory:",async({post,get})=>{
+  const a=(await(await post(api,roomInput)).json()).room.id;
+  const b=(await(await post(api,{requestId:"b",name:"別室"})).json()).room.id;
+  const base=id=>api+"/"+id+"/review-board";
+  const create=(room,text)=>post(api+"/"+room+"/messages",{requestId:"src",text,targets:[]}).then(r=>r.json());
+  const m=(await create(a,"@codex あなたはPMです")).messages[0], other=(await create(b,"別室")).messages[0];
+  const read=async room=>(await(await get(base(room))).json());
+  assert.equal((await read(a)).reviews.length,0);
+  const p=(await read(a)).people.find(p=>p.role==="reviewer");
+  const change={memberId:p.id,label:"PM",revision:p.revision};
+  assert.equal((await post(base(a)+"/labels",change)).status,200);
+  assert.equal((await post(base(a)+"/labels",change)).status,200);
+  assert.equal((await post(base(b)+"/labels",change)).status,400);
+  assert.equal((await read(b)).people.find(p=>p.role==="reviewer").label,"レビュー");
+  assert.equal((await read(a)).people.find(m=>m.id===p.id).role,"reviewer");
+  assert.equal((await post(base(a)+"/labels",{...change,label:"実装"})).status,409);
+  const req={type:"review",sourceId:m.id,targetId:p.id,requestId:"review"};
+  for(const [delta,status] of [[{sourceId:other.id},404],[{targetId:b+":reviewer"},400],[{targetId:a+":codex"},400],[{targetId:"owner"},400],[{type:"auto-review"},400],[{targets:[p.id]},400]]) {
+    assert.equal((await post(base(a)+"/requests",{...req,...delta})).status,status);
+  }
+  const r=await post(base(a)+"/requests",req);assert.equal(r.status,201);const {id}=await r.json();
+  assert.equal((await post(base(a)+"/requests",req)).status,200);
+  assert.equal((await post(base(a)+"/requests",{...req,targetId:a+":writer"})).status,409);
+  assert.equal((await read(b)).reviews.length,0);
+  assert.equal((await post(base(b)+"/"+id+"/complete",{})).status,404);
+  assert.equal((await post(base(a)+"/"+id+"/cancel",{})).status,200);
+  assert.equal((await post(base(a)+"/"+id+"/cancel",{})).status,200);
+  assert.equal((await post(base(a)+"/"+id+"/complete",{})).status,409);
+  assert.equal((await(await get(api+"/"+a+"/messages")).json()).messages.length,1);
+}));
+test("v2 migration preserves old imports; explicit pending/completed survive restart and never emit twice",()=>temporary(async file=>{
+  let room,source,rid,before;
+  let store=openStore(file);
+  try{
+    room=store.createRoom(roomInput).room.id;
+    before=store.importReply(room,{requestId:"prior",text:"@codex 合成返信"}).messages[0];source=before.id;
+  }finally{store.close();}
+  const old=new DatabaseSync(file);old.exec("DROP TABLE room_labels; DROP TABLE room_reviews; PRAGMA user_version=2");old.close();
+  const req={type:"review",sourceId:source,targetId:room+":writer",requestId:"op"};
+  store=openStore(file);
+  try{
+    assert.deepEqual(store.history(room,0,5).messages,[before]);
+    store.reviews.setLabel(room,{memberId:"owner",label:"観察",revision:0});
+    rid=store.reviews.create(room,req).id;
+  }finally{store.close();}
+  store=openStore(file);
+  try{
+    assert.equal(store.reviews.get(room).people[0].label,"観察");
+    assert.equal(store.reviews.get(room).reviews[0].status,"pending");
+    assert.equal(store.reviews.create(room,req).id,rid);
+    const board=store.reviews.act(room,rid,"complete",{});
+    const reply=store.history(room,0,10).messages[1];
+    assert.equal(reply.replyTo,source);assert.equal(reply.id,board.reviews[0].responseId);
+    assert.equal(reply.senderId,req.targetId);assert.equal(reply.kind,"mock");assert.deepEqual(reply.targets,[]);assert.ok(!reply.job);
+  }finally{store.close();}
+  store=openStore(file);
+  try{
+    assert.equal(store.reviews.create(room,req).board.reviews[0].status,"completed");
+    assert.equal(store.reviews.act(room,rid,"complete",{}).reviews[0].status,"completed");
+    assert.throws(()=>store.reviews.act(room,rid,"cancel",{}),e=>e.status===409);
+    assert.equal(store.history(room,0,10).messages.length,2);
+    assert.deepEqual(store.importReply(room,{requestId:"prior",text:"@codex 合成返信"}).messages,[before]);
+  }finally{store.close();}
+}));
