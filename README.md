@@ -91,7 +91,7 @@ npm start
 
 ## 開発資料
 
-[ローカルHub API](docs/local-hub.md) · [Codexアダプタの境界](docs/codex-adapter.md) · [プロダクト仕様](docs/specification.md) · [アーキテクチャ](docs/architecture.md) · [セキュリティ方針](docs/security.md) · [スプリント計画](docs/roadmap.md) · [Hub配置の決定記録](docs/adr/0001-self-hosted-hub.md) · [共同開発ルール](docs/collaboration.md)
+[ローカルHub API](docs/local-hub.md) · [Codexアダプタの境界](docs/codex-adapter.md) · [各AIの公式接続候補と実機試験の条件](docs/provider-connections.md) · [プロダクト仕様](docs/specification.md) · [アーキテクチャ](docs/architecture.md) · [セキュリティ方針](docs/security.md) · [スプリント計画](docs/roadmap.md) · [Hub配置の決定記録](docs/adr/0001-self-hosted-hub.md) · [共同開発ルール](docs/collaboration.md)
 
 既存AIアカウントでの参加は今後の機能です。[実接続前に所有者が確認すること](docs/codex-adapter.md#実接続前に所有者が確認すること)は将来に向けた資料で、現時点では設定しても接続できません。公式の認証経路・接続先・費用・共有範囲を確認し、所有者が1件ずつ承認できるまで実行しません。プレビューの成功は実アカウント接続の成功ではありません。
 
