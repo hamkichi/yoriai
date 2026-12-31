@@ -50,6 +50,7 @@
 - Sprint 2eの履歴・レビュー一覧は部屋ごとの実IDを境界に段階取得する。追加読み込みで発言選択を解除せず、依頼元の番号はHubの確定値を表示する。書き込み上限で既存履歴を切らず、保存済みレビューの再確認で一覧の順序を変えない。
 - Sprint 2iのGoogle ACP v1は[隔離合成peer](docs/google-acp-fixture.md)だけ。Hub配線・実Googleプロセス・OAuth・実送信はなく、実接続先頭はCodexのまま。
 - Sprint 2jは同じ合成transportで[Grok固有の方式申告](docs/grok-acp-fixture.md)を試験する。実トークン取得・キーへの切替・Grok CLI起動は行わない。
+- Sprint 2kの参加操作は固定4候補の部屋内Mock追加のみ。対象IDは部屋スコープ、同室同候補は一度だけ、既存役割ラベルは権限に使わない。実プロバイダー招待、手動Muse、知人参加・退室と区別し、ACP等へは接続しない。
 - Sprint 1本命機能の受入基準: 自分のローカルHubの部屋でCodexが明示メンションに応答し、停止とエラー表示ができる
 
 ## デザイン（AI Slop回避）

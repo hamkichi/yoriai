@@ -17,10 +17,21 @@ function validate(object, keys) {
   if (typeof object.requestId !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(object.requestId)) reject(400,"invalid_request_id");
 }
 const mocks = [["writer","設計係 (Mock)"],["reviewer","レビュー係 (Mock)"],["codex","Codex (Mock)"]];
-function membersOf(roomId) {
+function baseMembers(roomId) {
   return [{id:"owner",name:"あなた",kind:"human",roomId,active:true},
     ...mocks.map(([role,name])=>({id:roomId+":"+role,name,role,kind:"agent",ownerId:"owner",roomId,active:true}))];
 }
+// Local demonstration identities only; never pass through to a provider adapter.
+const catalog = [
+  ["gemini","Gemini (Mock)"],["grok","Grok (Mock)"],["claude","Claude (Mock)"],["muse","個人Muse (Mock)"]
+];
+const guestSchema = `
+  CREATE TABLE room_mock_guests(roomId TEXT NOT NULL REFERENCES rooms(id),
+    provider TEXT NOT NULL CHECK(provider IN ('gemini','grok','claude','muse')),
+    PRIMARY KEY(roomId,provider)) STRICT;
+  PRAGMA user_version=4;
+`;
+const guestId = (room,key) => room+":demo-"+key;
 const appId = 0x59524931; // YRI1
 const schema = `
   CREATE TABLE rooms(id TEXT PRIMARY KEY, name TEXT NOT NULL, createdAt TEXT NOT NULL, requestId TEXT NOT NULL UNIQUE) STRICT;
@@ -85,12 +96,13 @@ export function openStore(path, mockOptions) {
     tx(()=>{
       const { application_id:id }=db.prepare("PRAGMA application_id").get();
       const { user_version:version }=db.prepare("PRAGMA user_version").get();
-      if (id===appId && (version===1 || version===2 || version===3)) {
+      if (id===appId && (version>=1 && version<=4)) {
         if (version===1) db.exec(jobsSchema);
         if (version<3) db.exec(reviewSchema);
+        if (version<4) db.exec(guestSchema);
       } else {
         if (id || version || db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) throw new Error("unsupported_database");
-        db.exec(schema + jobsSchema + reviewSchema);
+        db.exec(schema + jobsSchema + reviewSchema + guestSchema);
         db.exec("PRAGMA application_id="+appId);
       }
       db.exec("UPDATE codex_jobs SET status='unknown' WHERE status IN ('running','stopping')");
@@ -100,6 +112,18 @@ export function openStore(path, mockOptions) {
 
   const getRoom = db.prepare("SELECT id,name,createdAt FROM rooms WHERE id=?");
   function requireRoom(id) { return getRoom.get(id) ?? reject(404,"room_not_found"); }
+  const getGuests=db.prepare("SELECT provider FROM room_mock_guests WHERE roomId=?");
+  const joinGuest=db.prepare("INSERT INTO room_mock_guests(roomId,provider) VALUES(?,?) ON CONFLICT(roomId,provider) DO NOTHING");
+  function roster(roomId) {
+    requireRoom(roomId);
+    const joined=new Set(getGuests.all(roomId).map(row=>row.provider));
+    const candidates=catalog.map(([key,name])=>({id:guestId(roomId,key),name,joined:joined.has(key)}));
+    const members=[...baseMembers(roomId),...candidates.filter(c=>c.joined).map(c=>({
+      id:c.id,name:c.name,kind:"agent",role:"guest-mock",ownerId:"owner",roomId,active:true
+    }))];
+    return {members,candidates};
+  }
+  const membersOf = id => roster(id).members;
   const range = db.prepare("SELECT * FROM messages WHERE roomId=? AND seq BETWEEN ? AND ? ORDER BY seq");
   const codex = codexJobs(db,tx,reject,mockOptions);
   // Shared local Mock reply sink. No transport invocation, routing, or author claims from text.
@@ -134,7 +158,19 @@ export function openStore(path, mockOptions) {
         return {room,duplicate:false};
       });
     },
-    members(id) { requireRoom(id); return membersOf(id); },
+    members(id) { requireRoom(id); return baseMembers(id); }, // Original client contract.
+    roster,
+    joinMock(id,input) {
+      requireRoom(id);
+      if(!input || Array.isArray(input) || Object.keys(input).length!==1 ||
+         !Object.hasOwn(input,"candidateId")) reject(400,"invalid_candidate");
+      const selected=catalog.find(([key])=>guestId(id,key)===input.candidateId);
+      if(!selected)reject(400,"invalid_candidate");
+      return tx(()=>{
+        const duplicate=joinGuest.run(id,selected[0]).changes===0;
+        return {...roster(id),duplicate};
+      });
+    },
     historyWindow(id,before=null,limit=50) {
       requireRoom(id);
       if(!Number.isInteger(limit)||limit<1||limit>100)reject(400,"invalid_page");

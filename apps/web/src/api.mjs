@@ -27,7 +27,7 @@ export async function request(path, input, signal) {
 export const listRooms = signal => request(rooms, null, signal);
 export const addRoom = input => request(rooms, input);
 export const send = (room, input) => request(rooms + "/" + room + "/messages", input);
-export const members = (room, signal) => request(rooms + "/" + room + "/members?include=codex", null, signal);
+export const members = (room, signal) => request(rooms + "/" + room + "/mock-participants", null, signal);
 export const jobAction = (room, id, action, input) =>
   request(rooms + "/" + room + "/jobs/" + id + "/" + action, input);
 export function historyWindow(room,signal,before=null) {

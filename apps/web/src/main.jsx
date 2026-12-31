@@ -1,6 +1,7 @@
+import {MockParticipants} from "./MockParticipants.jsx";
 import {ReviewBoard} from "./ReviewBoard.jsx";
 import {ManualMuse} from "./ManualMuse.jsx";
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import * as Dialog from "@radix-ui/react-dialog";
 import { AtSign, Check, Hash, Layers, Menu, MessageSquare, Plus, Send, X, RotateCw } from "lucide-react";
@@ -172,6 +173,12 @@ function Conversation({room,setLocked}) {
   }
   useEffect(()=>()=>oldAbort.current?.abort(),[]);
   const paging={canLoadOlder:gaps.length>0,loadingOlder,loadOlder:()=>loadOlder(),olderError};
+  // Membership is append-only. A delayed GET from before an addition must not erase it.
+  const mergePeople=useCallback(rows=>setPeople(prev=>{
+    const all=new Map(prev.map(p=>[p.id,p]));
+    for(const p of rows)if(p.roomId===room.id)all.set(p.id,p);
+    return [...all.values()];
+  }),[room.id]);
   const candidates=people.filter(p=>p.kind==="agent"&&p.active&&!targets.includes(p.id));
   const lock=phase!=="edit";
   function focusEditor(){requestAnimationFrame(()=>editor.current?.focus());}
@@ -181,10 +188,10 @@ function Conversation({room,setLocked}) {
     setLoadError("");
     Promise.all([members(room.id,ctrl.signal),historyWindow(room.id,ctrl.signal)]).then(([data,rows])=>{
       if(ctrl.signal.aborted)return;
-      setPeople(data.members);setLog(prev=>mergeMessages(prev,rows.messages));setReady(true);
+      mergePeople(data.members);setLog(prev=>mergeMessages(prev,rows.messages));setReady(true);
     }).catch(e=>{if(!ctrl.signal.aborted)setLoadError(e.message);});
     return ()=>ctrl.abort();
-  },[room.id,reload]);
+  },[room.id,reload,mergePeople]);
   useLayoutEffect(()=>{
     const box=pane.current;if(!box)return;
     const keep=anchor.current;anchor.current=null;
@@ -220,6 +227,7 @@ function Conversation({room,setLocked}) {
       <div className={s.bubble}>{m.targets.length>0&&<div className={s.to}>{m.targets.map(t=>"@"+(names[t]??"参加者")).join("、")}</div>}{m.text}</div>{m.job&&<Job message={m} onUpdate={setLog}/>}</div></li>)}</ol></>}
     </section><section className={s.composer} aria-label="発言を書く">
       <div className={s.tools}><button ref={openButton} aria-haspopup="listbox" aria-expanded={pick} onClick={()=>openPicker()} disabled={!ready||lock||!candidates.length}><Icon as={AtSign}/>宛先</button>
+        <MockParticipants room={room} disabled={!ready||lock} onMembers={mergePeople}/>
         <ReviewBoard paging={paging} room={room} log={log} disabled={!ready||lock} onHistory={()=>setReload(n=>n+1)}/>
         <ManualMuse paging={paging} room={room} log={log} disabled={!ready||lock} onImport={rows=>rows?setLog(prev=>mergeMessages(prev,rows)):setReload(n=>n+1)}/>
         {targets.map(t=><button key={t} disabled={lock} className={s.chip} aria-label={names[t]+"を宛先から外す"} onClick={()=>setTargets(targets.filter(v=>v!==t))}><Icon as={Check}/>{names[t]}<Icon as={X}/></button>)}
