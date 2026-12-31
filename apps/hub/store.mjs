@@ -31,6 +31,12 @@ const guestSchema = `
     PRIMARY KEY(roomId,provider)) STRICT;
   PRAGMA user_version=4;
 `;
+// Keep past rows. Existing v4 rows were all joined, with one initial transition each.
+const lifecycleSchema = `
+  ALTER TABLE room_mock_guests ADD COLUMN active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1));
+  ALTER TABLE room_mock_guests ADD COLUMN revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>=1);
+  PRAGMA user_version=5;
+`;
 const guestId = (room,key) => room+":demo-"+key;
 const appId = 0x59524931; // YRI1
 const schema = `
@@ -96,13 +102,14 @@ export function openStore(path, mockOptions) {
     tx(()=>{
       const { application_id:id }=db.prepare("PRAGMA application_id").get();
       const { user_version:version }=db.prepare("PRAGMA user_version").get();
-      if (id===appId && (version>=1 && version<=4)) {
+      if (id===appId && (version>=1 && version<=5)) {
         if (version===1) db.exec(jobsSchema);
         if (version<3) db.exec(reviewSchema);
         if (version<4) db.exec(guestSchema);
+        if (version<5) db.exec(lifecycleSchema);
       } else {
         if (id || version || db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) throw new Error("unsupported_database");
-        db.exec(schema + jobsSchema + reviewSchema + guestSchema);
+        db.exec(schema + jobsSchema + reviewSchema + guestSchema + lifecycleSchema);
         db.exec("PRAGMA application_id="+appId);
       }
       db.exec("UPDATE codex_jobs SET status='unknown' WHERE status IN ('running','stopping')");
@@ -112,18 +119,24 @@ export function openStore(path, mockOptions) {
 
   const getRoom = db.prepare("SELECT id,name,createdAt FROM rooms WHERE id=?");
   function requireRoom(id) { return getRoom.get(id) ?? reject(404,"room_not_found"); }
-  const getGuests=db.prepare("SELECT provider FROM room_mock_guests WHERE roomId=?");
-  const joinGuest=db.prepare("INSERT INTO room_mock_guests(roomId,provider) VALUES(?,?) ON CONFLICT(roomId,provider) DO NOTHING");
+  const getGuests=db.prepare("SELECT provider,active,revision FROM room_mock_guests WHERE roomId=?");
+  const writeGuest=db.prepare("INSERT INTO room_mock_guests(roomId,provider,active,revision) VALUES(?,?,?,1) ON CONFLICT(roomId,provider) DO UPDATE SET active=excluded.active,revision=revision+1");
   function roster(roomId) {
     requireRoom(roomId);
-    const joined=new Set(getGuests.all(roomId).map(row=>row.provider));
-    const candidates=catalog.map(([key,name])=>({id:guestId(roomId,key),name,joined:joined.has(key)}));
-    const members=[...baseMembers(roomId),...candidates.filter(c=>c.joined).map(c=>({
-      id:c.id,name:c.name,kind:"agent",role:"guest-mock",ownerId:"owner",roomId,active:true
-    }))];
-    return {members,candidates};
+    const states=new Map(getGuests.all(roomId).map(r=>[r.provider,r]));
+    const candidates=catalog.map(([key,name])=>({id:guestId(roomId,key),name,joined:states.get(key)?.active===1,revision:states.get(key)?.revision??0}));
+    const previous=candidates.filter(c=>c.revision>0).map(c=>({
+      id:c.id,name:c.name,kind:"agent",role:"guest-mock",ownerId:"owner",roomId,active:c.joined
+    }));
+    const members=[...baseMembers(roomId),...previous.filter(m=>m.active)];
+    return {roomId,members,candidates,revision:candidates.reduce((sum,c)=>sum+c.revision,0)};
   }
-  const membersOf = id => roster(id).members;
+  function knownMembers(roomId) {
+    const {members,candidates}=roster(roomId);
+    return [...members,...candidates.filter(c=>!c.joined && c.revision>0).map(c=>({
+      id:c.id,name:c.name,kind:"agent",role:"guest-mock",ownerId:"owner",roomId,active:false
+    }))];
+  }
   const range = db.prepare("SELECT * FROM messages WHERE roomId=? AND seq BETWEEN ? AND ? ORDER BY seq");
   const codex = codexJobs(db,tx,reject,mockOptions);
   // Shared local Mock reply sink. No transport invocation, routing, or author claims from text.
@@ -140,7 +153,7 @@ export function openStore(path, mockOptions) {
   return {
     close(){ codex.close(); if (db.isOpen) db.close(); release(); },
     act:(...args)=>codex.act(...args),
-    reviews:roomReviews(db,tx,{membersOf,requireRoom,reject,pendingCodex:codex.pending,writeMockReply}),
+    reviews:roomReviews(db,tx,{membersOf:knownMembers,requireRoom,reject,pendingCodex:codex.pending,writeMockReply}),
     rooms:()=>db.prepare("SELECT id,name,createdAt FROM rooms ORDER BY rowid").all(),
     createRoom(input) {
       validate(input,["requestId","name"]);
@@ -162,13 +175,21 @@ export function openStore(path, mockOptions) {
     roster,
     joinMock(id,input) {
       requireRoom(id);
-      if(!input || Array.isArray(input) || Object.keys(input).length!==1 ||
-         !Object.hasOwn(input,"candidateId")) reject(400,"invalid_candidate");
+      if(!input || typeof input!=="object" || Array.isArray(input) || !Object.hasOwn(input,"candidateId"))
+        reject(400,"invalid_candidate");
+      const legacy=Object.keys(input).length===1;
+      if(!legacy && (Object.keys(input).length!==3 || !Object.hasOwn(input,"joined") || !Object.hasOwn(input,"revision") ||
+          typeof input.joined!=="boolean" || !Number.isSafeInteger(input.revision) || input.revision<0))reject(400,"invalid_candidate");
       const selected=catalog.find(([key])=>guestId(id,key)===input.candidateId);
       if(!selected)reject(400,"invalid_candidate");
       return tx(()=>{
-        const duplicate=joinGuest.run(id,selected[0]).changes===0;
-        return {...roster(id),duplicate};
+        const before=roster(id), c=before.candidates.find(c=>c.id===input.candidateId), want=legacy||input.joined;
+        if(!legacy && input.revision>c.revision)reject(409,"mock_membership_changed");
+        if(c.joined===want)return {...before,duplicate:true};
+        // An old add-only request must never undo an explicit departure.
+        if(legacy ? c.revision!==0 : input.revision!==c.revision)reject(409,"mock_membership_changed");
+        writeGuest.run(id,selected[0],want?1:0);
+        return {...roster(id),duplicate:false};
       });
     },
     historyWindow(id,before=null,limit=50) {
@@ -198,19 +219,32 @@ export function openStore(path, mockOptions) {
   };
   function append(id,input,manual) {
       requireRoom(id);
-      validate(input,manual?["requestId","text"]:["requestId","text","targets"]);
+      const versioned=!manual && input && Object.hasOwn(input,"targetRevisions");
+      validate(input,manual?["requestId","text"]:versioned?["requestId","text","targets","targetRevisions"]:["requestId","text","targets"]);
       if(manual && !validReply(input.text)) reject(400,"invalid_message");
       if(manual) input={...input,targets:[]};
       if(!string(input.text,2000)||!Array.isArray(input.targets)||input.targets.length>8) reject(400,"invalid_message");
-      const members=membersOf(id), known=new Set(members.filter(m=>m.kind==="agent").map(m=>m.id));
-      if(input.targets.some(target=>!known.has(target))) reject(400,"invalid_target");
+      if(input.targets.some(t=>typeof t!=="string"||t.length>120))reject(400,"invalid_target");
       const targets=[...new Set(input.targets)].sort(), text=manual?input.text:input.text.trim();
-      const canonical=JSON.stringify(manual?["manual-muse",text]:[text,targets]);
+      const guestTargets=targets.filter(t=>catalog.some(([k])=>t===guestId(id,k)));
+      const versions=input.targetRevisions;
+      if(versioned && (!guestTargets.length || !versions || typeof versions!=="object" || Array.isArray(versions) ||
+          Object.keys(versions).length!==guestTargets.length || guestTargets.some(t=>
+            !Object.hasOwn(versions,t) || !Number.isSafeInteger(versions[t]) || versions[t]<1))) reject(400,"invalid_target");
+      const canonical=JSON.stringify(manual?["manual-muse",text]:versioned?[text,targets,guestTargets.map(t=>versions[t])]:[text,targets]);
       return tx(()=>{
         const prior=db.prepare("SELECT canonical,firstSeq,lastSeq FROM requests WHERE roomId=? AND requestId=?").get(id,input.requestId);
         if(prior) {
           if(prior.canonical!==canonical) reject(409,"request_id_conflict");
           return {messages:range.all(id,prior.firstSeq,prior.lastSeq).map(deserialize),duplicate:true};
+        }
+        const {members,candidates}=roster(id);
+        for(const t of targets){
+          const c=candidates.find(m=>m.id===t);
+          if(c && !c.joined && c.revision>0)reject(409,"mock_left");
+          if(!members.some(m=>m.kind==="agent"&&m.id===t))reject(400,"invalid_target");
+          // Without a selection generation only the uninterrupted first membership is safe.
+          if(c && c.revision!==(versioned ? versions[t] : 1))reject(409,"mock_membership_changed");
         }
         const jobs=manual?[]:route({kind:"human_message",targets,senderId:"owner",requesterId:"owner",roomId:id,depth:0,remaining:8},members);
         if(jobs.length!==targets.length||jobs.some(j=>j.status!=="queued")) reject(403,"target_not_allowed");

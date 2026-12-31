@@ -8,7 +8,7 @@ import { createHubServer } from "../apps/hub/http.mjs";
 import { openStore } from "../apps/hub/store.mjs";
 import { webFiles } from "../apps/hub/web.mjs";
 import { prepareDirectory } from "../apps/hub/data-dir.mjs";
-import { mergeMessages,mergeReviewMutation } from "../apps/web/src/api.mjs";
+import { mergeMessages,mergeReviewMutation,newerRoster } from "../apps/web/src/api.mjs";
 
 function temporary(fn) {
   const path=mkdtempSync(join(tmpdir(),"yoriai-web-test-"));
@@ -99,4 +99,12 @@ test("review mutations keep keyset order and cursor when reconfirming an old req
   const inserted=mergeReviewMutation(update,result(fresh),true);
   assert.deepEqual(inserted.reviews,[fresh,recent,completed]);assert.equal(inserted.nextBefore,seen.id);
   assert.deepEqual(mergeReviewMutation(inserted,result(fresh),false),inserted);
+});
+
+test("room snapshots neither resurrect a departed guest nor remove a rejoined guest",()=>{
+  const snapshot=(roomId,revision,joined)=>({roomId,revision,candidates:[{id:"G",joined,revision}]});
+  const joined=snapshot("a",1,true),left=snapshot("a",2,false),back=snapshot("a",3,true);
+  assert.equal(newerRoster("a",left,joined),left);assert.equal(newerRoster("a",back,left),back);
+  assert.equal(newerRoster("a",back,snapshot("b",99,false)),back);
+  assert.equal(newerRoster("a",joined,left),left);assert.equal(newerRoster("a",left,back),back);
 });

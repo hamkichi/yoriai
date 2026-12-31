@@ -60,8 +60,8 @@ function Board({room,log,close,onHistory,paging}) {
     onEscapeKeyDown={e=>{if(locked)e.preventDefault();}} onInteractOutside={e=>{if(locked)e.preventDefault();}}>
     <Dialog.Title>役割とレビュー</Dialog.Title>
     <Dialog.Description>「{room.name}」の設定です。役割は目印で、権限は変わりません。レビューはローカルの見本です。</Dialog.Description>
-    {data?<><h3>参加者の役割</h3>{data.people.map(p=><label key={p.id}>{p.name}の役割
-      <select value={p.label} disabled={locked} onChange={e=>perform("/labels",{memberId:p.id,label:e.target.value,revision:p.revision})}>
+    {data?<><h3>参加者の役割</h3>{data.people.map(p=><label key={p.id}>{p.name}の役割{!p.active&&"（退室済み）"}
+      <select value={p.label} disabled={locked||!p.active} onChange={e=>perform("/labels",{memberId:p.id,label:e.target.value,revision:p.revision})}>
         {["PM","実装","レビュー","観察"].map(v=><option key={v}>{v}</option>)}</select></label>)}
     <h3>レビューを頼む</h3>{paging.canLoadOlder&&<button disabled={locked||paging.loadingOlder} onClick={paging.loadOlder}>以前の発言を読み込む</button>}
     {paging.olderError&&<p role="alert">{paging.olderError}</p>}<label>対象の発言<select disabled={locked} value={source} onChange={e=>setSource(e.target.value)}>

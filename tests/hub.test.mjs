@@ -323,3 +323,75 @@ test("v3 migration preserves old history and operation IDs; joined Mock survives
     assert.deepEqual(db.send(room,send).messages,[msg]);
   }finally{db.close();}
 }));
+
+test("leave/rejoin uses room-scoped revisions; saved send replays without making a second reply",()=>fixture(":memory:",async({get,post})=>{
+  const a=(await(await post(api,roomInput)).json()).room.id;
+  const b=(await(await post(api,{requestId:"second",name:"別の部屋"})).json()).room.id;
+  const member=a+":demo-grok",url=api+"/"+a+"/mock-participants",msg=api+"/"+a+"/messages";
+  const payload=(joined,revision)=>({candidateId:member,joined,revision});
+  const step=(joined,revision)=>post(url,payload(joined,revision));
+  assert.equal((await step(false,0)).status,200);
+  for(const bad of [{...payload(false,0),candidateId:"owner"},{...payload(false,0),candidateId:a+":codex"},
+      {...payload(false,0),candidateId:b+":demo-grok"},payload(false,-1),payload("false",0)])
+    assert.equal((await post(url,bad)).status,400);
+  const joined=await(await step(true,0)).json();assert.equal(joined.revision,1);
+  const send={requestId:"saved",text:"内容",targets:[member],targetRevisions:{[member]:1}};
+  const saved=(await(await post(msg,send)).json()).messages;assert.equal(saved.length,2);
+  const legacy={requestId:"old-client",text:"旧版",targets:[member]};
+  const old=(await(await post(msg,legacy)).json()).messages;
+  const board=api+"/"+a+"/review-board";
+  assert.equal((await post(board+"/labels",{memberId:member,label:"PM",revision:0})).status,200);
+  const req={requestId:"review",sourceId:saved[0].id,targetId:a+":reviewer",type:"review"};
+  const review=(await(await post(board+"/requests",req)).json()).id;
+  const left=await Promise.all([step(false,1),step(false,1),step(false,1)]);
+  assert.deepEqual(left.map(r=>r.status).sort(),[200,200,201]);
+  assert.equal((await(await get(url)).json()).revision,2);
+  assert.deepEqual((await(await post(msg,send)).json()).messages,saved);
+  assert.deepEqual((await(await post(msg,legacy)).json()).messages,old);
+  for(const input of [{...send,requestId:"stale"},{...legacy,requestId:"old-new"}]){
+    const rejected=await post(msg,input);assert.equal(rejected.status,409);assert.equal((await rejected.json()).error,"mock_left");
+  }
+  assert.equal((await post(url,{candidateId:member})).status,409); // delayed add from v4
+  assert.equal((await step(true,0)).status,409);
+  const people=(await(await get(board)).json()).people;
+  assert.equal(people.find(p=>p.id===member).active,false);assert.equal(people.find(p=>p.id===member).label,"PM");
+  assert.equal((await post(board+"/labels",{memberId:member,label:"レビュー",revision:1})).status,409);
+  assert.equal((await post(board+"/requests",{...req,targetId:member,requestId:"bad"})).status,400);
+  assert.equal((await(await get(board)).json()).reviews[0].id,review);
+  const again=await Promise.all([step(true,2),step(true,2)]);
+  assert.deepEqual(again.map(r=>r.status).sort(),[200,201]);assert.equal((await step(false,1)).status,409);
+  assert.equal((await post(msg,{...send,requestId:"wrong-generation"})).status,409);
+  // A v4 client cannot establish that a target was selected after rejoining.
+  const before=(await(await get(msg)).json()).messages;
+  assert.equal(before.length,4);
+  for(const targets of [[member],[a+":writer",member]]){
+    const rejected=await post(msg,{...legacy,requestId:"fresh-old-format",targets});
+    assert.equal(rejected.status,409);assert.equal((await rejected.json()).error,"mock_membership_changed");
+  }
+  const replay=await post(msg,legacy);
+  assert.equal(replay.status,200);assert.deepEqual((await replay.json()).messages,old);
+  assert.deepEqual((await(await get(msg)).json()).messages,before);
+  assert.equal((await post(msg,{...send,requestId:"fresh",targetRevisions:{[member]:3}})).status,201);
+  assert.equal((await(await get(msg)).json()).messages.length,6);
+  assert.equal((await(await get(api+"/"+b+"/mock-participants")).json()).revision,0);
+}));
+test("v4 joined participants migrate as active and leave/rejoin survive reopen without rewriting history",()=>temporary(async file=>{
+  let store=openStore(file),id,guest,original;
+  try{id=store.createRoom(roomInput).room.id;guest=id+":demo-muse";store.joinMock(id,{candidateId:guest});
+    original=store.send(id,{requestId:"old",text:"以前",targets:[guest]}).messages;
+    store.reviews.setLabel(id,{memberId:guest,label:"実装",revision:0});
+  }finally{store.close();}
+  const old=new DatabaseSync(file);
+  try{old.exec("ALTER TABLE room_mock_guests DROP COLUMN active; ALTER TABLE room_mock_guests DROP COLUMN revision; PRAGMA user_version=4");}finally{old.close();}
+  for(const [expected,next] of [[1,false],[2,true],[3,null]]){
+    store=openStore(file);
+    try{
+      const r=store.roster(id), c=r.candidates.find(c=>c.id===guest);
+      assert.equal(r.revision,expected);assert.equal(c.joined,expected!==2);
+      const p=store.reviews.get(id).people.find(p=>p.id===guest);
+      assert.equal(p.label,"実装");assert.equal(p.active,c.joined);
+      assert.deepEqual(store.history(id,0,10).messages,original);
+      if(next!==null)assert.equal(store.joinMock(id,{candidateId:guest,joined:next,revision:expected}).revision,expected+1);
+    }finally{store.close();}
+  }
+}));

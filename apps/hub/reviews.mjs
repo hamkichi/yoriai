@@ -27,7 +27,7 @@ export function roomReviews(db,tx,{membersOf,requireRoom,reject,pendingCodex,wri
     return membersOf(room).map(p=>({...p,...(label.get(room,p.id)??{label:defaultLabel(p),revision:0})}));
   }
   function eligible(room,id) {
-    return membersOf(room).find(p=>p.id===id && ["writer","reviewer"].includes(p.role));
+    return membersOf(room).find(p=>p.active && p.id===id && ["writer","reviewer"].includes(p.role));
   }
   const view="SELECT r.id,r.sourceId,m.seq AS sourceSeq,r.targetId,r.type,r.status,r.responseId FROM room_reviews r JOIN messages m ON m.id=r.sourceId AND m.roomId=r.roomId WHERE r.roomId=?";
   const latest=db.prepare(view+" ORDER BY r.rowid DESC LIMIT ?");
@@ -51,6 +51,7 @@ export function roomReviews(db,tx,{membersOf,requireRoom,reject,pendingCodex,wri
     return tx(()=>{
       const p=people(room).find(p=>p.id===input.memberId);
       if(!p)reject(400,"invalid_member");
+      if(!p.active)reject(409,"mock_left");
       if(p.revision!==input.revision && !(p.revision===input.revision+1 && p.label===input.label))reject(409,"label_changed");
       if(p.label!==input.label) db.prepare("INSERT INTO room_labels VALUES(?,?,?,?) ON CONFLICT(roomId,memberId) DO UPDATE SET label=excluded.label,revision=excluded.revision")
         .run(room,p.id,input.label,p.revision+1);
