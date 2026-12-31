@@ -5,7 +5,7 @@ Node 24 LTS（24.24.0で検証）、単一所有者、HTTP/SQLite/返信固定�
 ## 起動と保存
 - Node 24 LTSのリポジトリ直下で `npm ci` → `npm run build` → `npm start`。ブラウザで http://127.0.0.1:4318/ を開く。APIのみなら従来の `npm run hub` も使用可能。待受は127.0.0.1:4318のみ。既定DBは `./data/hub/hub.sqlite`（Git管理外）。`npm run hub -- --data-dir <専用ディレクトリ>` で保存先を変更可能。既存の別アプリのDBを置かない。POSIXでは専用ディレクトリは所有者のみ（0700）、既存のDB/WAL/SHM/journalも所有者のみ（0600）が必要。広い権限・所有者違い・リンクを見つけた場合は勝手に変更せず起動を拒否する。Windowsではファイル種別のみを確認するため自分専用のアクセス制御済みフォルダを使う。
 - 停止はCtrl+C。DBは実ファイルのローカル専用ディレクトリに保存します。同じ場所を複数のHubで開かないでください。専用ロックDBを含め、稼働中にファイルを削除・編集しないでください。履歴は平文です。旧版移行前のコピー・バックアップ・初期化は[README](../README.md#保存先バックアップ初期化)の手順を参照してください。
-- 任意の[Docker実機手順](docker-preview.md)は別経路です。イメージのdigestを固定していますが実Compose未検証。ホストはEngine 28+のローカルdaemon、loopback公開だけが対象です。
+- 主経路は[Docker Compose](docker-preview.md)です。ホストへの公開は127.0.0.1に限定し、イメージのdigestを固定します。ホストはEngine 28+のローカルdaemon、loopback公開だけが対象です。
 
 ## 型（JSON）
 ```ts
