@@ -240,7 +240,26 @@ try {
     await button(page,"役割とレビュー");await shown(board.getByText("依頼中",{exact:true}).first());
     assert.equal(await board.getByText("依頼中",{exact:true}).count(),20);
     assert.equal(await board.getByText("完了",{exact:true}).count(),0);
-    await makeReview(21);await button(page,"以前のレビュー依頼を表示");
+    // Lose the reply after the server saves it, then let another tab advance
+    // the latest page. A reconfirmed row outside our snapshot is not new.
+    const source=board.getByRole("combobox",{name:"対象の発言",exact:true});
+    const target=board.getByRole("combobox",{name:"レビューの宛先",exact:true});
+    const selected=await source.locator("option").last().getAttribute("value");
+    await source.selectOption(selected);await target.selectOption(id+":writer");
+    let lostId;
+    const lose=async route=>{
+      const res=await route.fetch();assert.equal(res.status(),201);
+      lostId=(await res.json()).id;await route.abort("failed");
+    };
+    await page.route(boardURL+"/requests",lose,{times:1});
+    await button(page,"この発言のレビューを依頼");await shown(board.getByText(/結果は未確定/));
+    assert.ok(lostId);
+    for(let i=21;i<=42;i++)await makeReview(i);
+    const earlier=await board.locator("strong").allTextContents();
+    await button(page,"同じ操作を確認");await shown(board.getByText(/同じ依頼は保存済み/));
+    assert.deepEqual(await board.locator("strong").allTextContents(),earlier);
+    assert.equal(await source.inputValue(),selected);assert.equal(await target.inputValue(),id+":writer");
+    await button(page,"以前のレビュー依頼を表示");
     await shown(board.getByText("完了",{exact:true}));assert.equal(await board.getByText("依頼中",{exact:true}).count(),21);
     await button(page,"閉じる");
     const r=await page.request.get(origin+"/manifest.webmanifest");assert.equal((await r.json()).display,"standalone");

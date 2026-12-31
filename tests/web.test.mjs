@@ -8,7 +8,7 @@ import { createHubServer } from "../apps/hub/http.mjs";
 import { openStore } from "../apps/hub/store.mjs";
 import { webFiles } from "../apps/hub/web.mjs";
 import { prepareDirectory } from "../apps/hub/data-dir.mjs";
-import { mergeMessages } from "../apps/web/src/api.mjs";
+import { mergeMessages,mergeReviewMutation } from "../apps/web/src/api.mjs";
 
 function temporary(fn) {
   const path=mkdtempSync(join(tmpdir(),"yoriai-web-test-"));
@@ -83,4 +83,20 @@ test("static UI and API share origin guards, no-store and no wildcard fallback",
   } finally {
     if(server)await new Promise(done=>server.close(done));db.close();rmSync(root,{recursive:true,force:true});
   }
+});
+
+test("review mutations keep keyset order and cursor when reconfirming an old request",()=>{
+  const recent={id:"newer",status:"pending"},seen={id:"seen",status:"pending"};
+  const page={people:[],reviews:[recent,seen],nextBefore:seen.id};
+  const old={id:"unloaded-old",status:"completed"};
+  const result=row=>({people:[],reviews:[row],changedReview:row,nextBefore:null});
+  const replay=mergeReviewMutation(page,result(old),false);
+  assert.deepEqual(replay.reviews,[recent,seen]);assert.equal(replay.nextBefore,seen.id);
+  const completed={...seen,status:"completed"};
+  const update=mergeReviewMutation(replay,result(completed),false);
+  assert.deepEqual(update.reviews,[recent,completed]);assert.equal(update.nextBefore,seen.id);
+  const fresh={id:"just-created",status:"pending"};
+  const inserted=mergeReviewMutation(update,result(fresh),true);
+  assert.deepEqual(inserted.reviews,[fresh,recent,completed]);assert.equal(inserted.nextBefore,seen.id);
+  assert.deepEqual(mergeReviewMutation(inserted,result(fresh),false),inserted);
 });

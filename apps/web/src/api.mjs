@@ -80,3 +80,15 @@ export function mergeMessages(list, arrived) {
 
 // Same-origin local Hub only. The recipient never enters this request.
 export const importReply = (room, input) => request(rooms + "/" + room + "/manual-imports", input);
+
+/** Apply a single review mutation without changing the loaded page boundary. */
+export function mergeReviewMutation(previous,board,created) {
+  if(!previous)return board;
+  const row=board.changedReview;
+  let reviews=previous.reviews;
+  if(row){
+    if(reviews.some(r=>r.id===row.id))reviews=reviews.map(r=>r.id===row.id?row:r);
+    else if(created)reviews=[row,...reviews];
+  }
+  return {...previous,people:board.people,reviews};
+}

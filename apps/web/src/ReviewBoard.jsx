@@ -1,7 +1,7 @@
 import React,{useEffect,useRef,useState} from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ClipboardCheck } from "lucide-react";
-import { request } from "./api.mjs";
+import { request,mergeReviewMutation } from "./api.mjs";
 import s from "./ui.module.css";
 
 export function ReviewBoard({room,log,disabled,onHistory,paging}) {
@@ -14,11 +14,12 @@ function Board({room,log,close,onHistory,paging}) {
   const base="/api/rooms/"+room.id+"/review-board";
   const [data,setData]=useState(null),[error,setError]=useState(""),[refresh,setRefresh]=useState(0);
   const [source,setSource]=useState(""),[target,setTarget]=useState(""),[phase,setPhase]=useState("idle");
+  const [notice,setNotice]=useState("");
   const busy=useRef(false),pending=useRef(null);
   const locked=phase!=="idle";
   useEffect(()=>{
     const ctrl=new AbortController();
-    setData(null);setError("");
+    setData(null);setError("");setNotice("");
     request(base,null,ctrl.signal).then(v=>{if(!ctrl.signal.aborted)setData(v);}).catch(e=>{if(!ctrl.signal.aborted)setError(e.message);});
     return ()=>ctrl.abort();
   },[base,refresh]);
@@ -36,19 +37,16 @@ function Board({room,log,close,onHistory,paging}) {
   }
   async function perform(path,input) {
     if(busy.current)return;
-    busy.current=true;pending.current??={path,input};setPhase("saving");setError("");
+    busy.current=true;pending.current??={path,input};setPhase("saving");setError("");setNotice("");
     const cmd=pending.current;
     try {
       const result=await request(base+cmd.path,cmd.input);
       const board=result.board??result;
-      setData(prev=>{
-        if(!prev)return board;
-        const changed=board.changedReview;
-        const reviews=!changed?prev.reviews:prev.reviews.some(x=>x.id===changed.id)?
-          prev.reviews.map(x=>x.id===changed.id?changed:x):[changed,...prev.reviews];
-        return {...prev,people:board.people,reviews};
-      });
-      if(cmd.path==="/requests"){setSource("");setTarget("");}
+      const created=cmd.path==="/requests" && result.duplicate===false;
+      setData(prev=>mergeReviewMutation(prev,board,created));
+      if(created){setSource("");setTarget("");}
+      if(cmd.path==="/requests" && result.duplicate===true)
+        setNotice("同じ依頼は保存済みです。新しい依頼は追加していません。一覧にない場合は「最新の状態を読む」から確認できます。");
       if(cmd.path.endsWith("/complete"))onHistory();
       pending.current=null;setPhase("idle");
     }catch(e){
@@ -78,6 +76,7 @@ function Board({room,log,close,onHistory,paging}) {
       {r.status==="pending"&&<div className={s.actions}><button disabled={locked} onClick={()=>perform("/"+r.id+"/complete",{})}>Mockの返信を生成</button>
         <button disabled={locked} onClick={()=>perform("/"+r.id+"/cancel",{})}>依頼を取り消す</button></div>}
     </div>)}{data.nextBefore&&<button disabled={locked} onClick={moreReviews}>以前のレビュー依頼を表示</button>}</>:!error&&<p>読み込み中…</p>}
+    {notice&&<p role="status">{notice}</p>}
     {error&&<p role="alert" className={s.alert}>{error}</p>}{phase==="unknown"&&<button onClick={()=>perform()}>同じ操作を確認</button>}
     {["unknown","idle"].includes(phase)&&<button onClick={()=>{pending.current=null;setPhase("idle");onHistory();setData(null);setRefresh(n=>n+1);}}>最新の状態を読む</button>}
     <button disabled={phase==="saving"||phase==="loading"} onClick={close}>閉じる</button>

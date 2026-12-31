@@ -87,7 +87,7 @@ npm start
 - 履歴は新しい50件から表示します。「以前の発言を読み込む」で50件ずつ遡れます。Museの手動下書き・レビューの発言選択でも同じ操作ができ、選択中の発言は変わりません。レビュー依頼一覧は新しい20件から追加表示します。
 - 同一PCのブラウザ向けで、デスクトップ／モバイル用ネイティブアプリ、スマホからPCへの遠隔接続、公開ホスティングは提供していません。トンネルやポート転送で公開しないでください。macOS・Windows・iOSの各実機での一律動作保証やPWAのインストール試験は行っていません。
 - `npm test` はMock・Hub・ルーター・Webの自動テスト。既に対応Chromiumがある開発環境だけで、通常のHubを止めて `npm run test:e2e -- /path/to/chromium` を実行できます。テストは専用の一時DBとポート4318を使います。Chromiumがなければこの試験は省略し、未検証としてください。
-- コンテナ検証は[ComposeのCI結果](https://github.com/hamkichi/yoriai/actions/workflows/compose-smoke.yml)で対象コミットの成否を確認してください。CIのLinux環境での成功は、各OSのDocker Desktopでの実機検証を意味しません。
+- コンテナ経由での実ブラウザ操作は未検証です。コンテナ検証は[ComposeのCI結果](https://github.com/hamkichi/yoriai/actions/workflows/compose-smoke.yml)で対象コミットの成否を確認してください。CIのLinux環境での成功は、各OSのDocker Desktopでの実機検証を意味しません。
 
 ## 開発資料
 

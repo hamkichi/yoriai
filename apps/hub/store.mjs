@@ -138,9 +138,15 @@ export function openStore(path, mockOptions) {
     historyWindow(id,before=null,limit=50) {
       requireRoom(id);
       if(!Number.isInteger(limit)||limit<1||limit>100)reject(400,"invalid_page");
-      const at=before===null?10001:db.prepare("SELECT seq FROM messages WHERE roomId=? AND id=?").get(id,before)?.seq;
-      if(at===undefined)reject(404,"cursor_not_found");
-      const rows=db.prepare("SELECT * FROM messages WHERE roomId=? AND seq<? ORDER BY seq DESC LIMIT ?").all(id,at,limit+1);
+      // A write quota is not an upper bound for a read of an existing database.
+      let rows;
+      if(before===null){
+        rows=db.prepare("SELECT * FROM messages WHERE roomId=? ORDER BY seq DESC LIMIT ?").all(id,limit+1);
+      }else{
+        const at=db.prepare("SELECT seq FROM messages WHERE roomId=? AND id=?").get(id,before)?.seq;
+        if(at===undefined)reject(404,"cursor_not_found");
+        rows=db.prepare("SELECT * FROM messages WHERE roomId=? AND seq<? ORDER BY seq DESC LIMIT ?").all(id,at,limit+1);
+      }
       const messages=rows.slice(0,limit).reverse().map(deserialize);
       return {messages,nextBefore:rows.length>limit?messages[0].id:null};
     },
