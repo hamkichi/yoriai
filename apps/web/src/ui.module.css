@@ -53,3 +53,5 @@
 .bridgePreview dt{font-size:var(--small);color:var(--muted)}.dialog{overflow-wrap:anywhere}
 
 .reviewRow{padding:var(--s2) 0;border-top:var(--border)}.reviewRow p{margin:var(--s1) 0}
+
+.thread{overflow-anchor:none}

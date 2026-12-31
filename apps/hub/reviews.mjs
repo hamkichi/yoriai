@@ -29,10 +29,21 @@ export function roomReviews(db,tx,{membersOf,requireRoom,reject,pendingCodex,wri
   function eligible(room,id) {
     return membersOf(room).find(p=>p.id===id && ["writer","reviewer"].includes(p.role));
   }
-  function get(room) {
+  const view="SELECT r.id,r.sourceId,m.seq AS sourceSeq,r.targetId,r.type,r.status,r.responseId FROM room_reviews r JOIN messages m ON m.id=r.sourceId AND m.roomId=r.roomId WHERE r.roomId=?";
+  const latest=db.prepare(view+" ORDER BY r.rowid DESC LIMIT ?");
+  const older=db.prepare(view+" AND r.rowid<? ORDER BY r.rowid DESC LIMIT ?");
+  const cursor=db.prepare("SELECT rowid AS pos FROM room_reviews WHERE roomId=? AND id=?");
+  const single=db.prepare(view+" AND r.id=?");
+  function get(room,before=null,limit=20) {
     requireRoom(room);
-    return {people:people(room),reviews:db.prepare("SELECT id,sourceId,targetId,type,status,responseId FROM room_reviews WHERE roomId=? ORDER BY rowid DESC").all(room)};
+    if(!Number.isInteger(limit)||limit<1||limit>50)reject(400,"invalid_page");
+    const pos=before===null?null:cursor.get(room,before)?.pos;
+    if(pos===undefined)reject(404,"cursor_not_found");
+    const rows=pos===null?latest.all(room,limit+1):older.all(room,pos,limit+1);
+    const reviews=rows.slice(0,limit);
+    return {people:people(room),reviews,nextBefore:rows.length>limit?reviews.at(-1).id:null};
   }
+  function updated(room,id) {return {...get(room),changedReview:single.get(room,id)};}
   function setLabel(room,input) {
     requireRoom(room);
     if(!keys(input,["memberId","label","revision"]) || !labels.includes(input.label) ||
@@ -55,7 +66,7 @@ export function roomReviews(db,tx,{membersOf,requireRoom,reject,pendingCodex,wri
       const before=prior.get(room,input.requestId);
       if(before){
         if(before.sourceId!==input.sourceId || before.targetId!==input.targetId)reject(409,"request_id_conflict");
-        return {id:before.id,duplicate:true,board:get(room)};
+        return {id:before.id,duplicate:true,board:updated(room,before.id)};
       }
       if(!source.get(room,input.sourceId))reject(404,"source_not_found");
       const routed=route({kind:"human_message",targets:[input.targetId],senderId:"owner",requesterId:"owner",roomId:room,depth:0,remaining:1},membersOf(room));
@@ -63,7 +74,7 @@ export function roomReviews(db,tx,{membersOf,requireRoom,reject,pendingCodex,wri
       if(db.prepare("SELECT COUNT(*) AS n FROM room_reviews WHERE roomId=?").get(room).n>=500)reject(429,"review_limit");
       const id=randomUUID();
       db.prepare("INSERT INTO room_reviews VALUES(?,?,?,?,?,'review','pending',NULL)").run(room,id,input.requestId,input.sourceId,input.targetId);
-      return {id,duplicate:false,board:get(room)};
+      return {id,duplicate:false,board:updated(room,id)};
     });
   }
   function act(room,id,action,input) {
@@ -73,7 +84,7 @@ export function roomReviews(db,tx,{membersOf,requireRoom,reject,pendingCodex,wri
       const row=byId.get(room,id);
       if(!row)reject(404,"review_not_found");
       const next=action==="complete"?"completed":"cancelled";
-      if(row.status===next)return get(room);
+      if(row.status===next)return updated(room,id);
       if(row.status!=="pending")reject(409,"review_terminal");
       let responseId=null;
       if(action==="complete") {
@@ -87,7 +98,7 @@ export function roomReviews(db,tx,{membersOf,requireRoom,reject,pendingCodex,wri
         responseId=writeMockReply(room,seq,target.id,text,row.sourceId,new Date().toISOString());
       }
       db.prepare("UPDATE room_reviews SET status=?,responseId=? WHERE roomId=? AND id=? AND status='pending'").run(next,responseId,room,id);
-      return get(room);
+      return updated(room,id);
     });
   }
   return {get,setLabel,create,act};

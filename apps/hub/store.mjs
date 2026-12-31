@@ -135,6 +135,15 @@ export function openStore(path, mockOptions) {
       });
     },
     members(id) { requireRoom(id); return membersOf(id); },
+    historyWindow(id,before=null,limit=50) {
+      requireRoom(id);
+      if(!Number.isInteger(limit)||limit<1||limit>100)reject(400,"invalid_page");
+      const at=before===null?10001:db.prepare("SELECT seq FROM messages WHERE roomId=? AND id=?").get(id,before)?.seq;
+      if(at===undefined)reject(404,"cursor_not_found");
+      const rows=db.prepare("SELECT * FROM messages WHERE roomId=? AND seq<? ORDER BY seq DESC LIMIT ?").all(id,at,limit+1);
+      const messages=rows.slice(0,limit).reverse().map(deserialize);
+      return {messages,nextBefore:rows.length>limit?messages[0].id:null};
+    },
     history(id,after,limit) {
       requireRoom(id);
       if(!Number.isSafeInteger(after)||after<0||!Number.isInteger(limit)||limit<1||limit>100) reject(400,"invalid_page");

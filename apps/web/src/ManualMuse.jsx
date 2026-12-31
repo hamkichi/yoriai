@@ -5,13 +5,13 @@ import {confirmDraft,previewDraft,validReply} from "../../../packages/manual-mus
 import {importReply} from "./api.mjs";
 import s from "./ui.module.css";
 
-export function ManualMuse({room,log,disabled,onImport}) {
+export function ManualMuse({room,log,disabled,onImport,paging}) {
   const [open,setOpen]=useState(false);
   return <Dialog.Root open={open} onOpenChange={setOpen}><Dialog.Trigger asChild>
     <button disabled={disabled}><Mail aria-hidden="true" size={18}/>Muse手動ブリッジ</button>
-  </Dialog.Trigger>{open&&<BridgeDialog room={room} log={log} onImport={onImport} close={()=>setOpen(false)}/>}</Dialog.Root>;
+  </Dialog.Trigger>{open&&<BridgeDialog paging={paging} room={room} log={log} onImport={onImport} close={()=>setOpen(false)}/>}</Dialog.Root>;
 }
-function BridgeDialog({room,log,onImport,close}) {
+function BridgeDialog({room,log,onImport,close,paging}) {
   const [mode,setMode]=useState("draft"),[to,address]=useState(""),[id,select]=useState("");
   const [reply,paste]=useState(""),[review,setReview]=useState(null),[error,setError]=useState("");
   const [note,setNote]=useState(""),[phase,setPhase]=useState("edit"), busy=useRef(false);
@@ -53,6 +53,8 @@ function BridgeDialog({room,log,onImport,close}) {
     {!review&&<div className={s.actions}><button aria-pressed={mode==="draft"} onClick={()=>{clear();setMode("draft");}}>下書き</button>
       <button aria-pressed={mode==="import"} onClick={()=>{clear();setMode("import");}}>返信の取り込み</button></div>}
     {!review && (mode==="draft"?<>
+      {paging.canLoadOlder&&<button disabled={paging.loadingOlder} onClick={paging.loadOlder}>以前の発言を読み込む</button>}
+      {paging.olderError&&<p role="alert">{paging.olderError}</p>}
       <label>共有する発言<select value={id} onChange={e=>{select(e.target.value);setNote("");setError("");}}><option value="">1件選択してください</option>
         {log.map(m=><option key={m.id} value={m.id}>#{m.seq} {Array.from(m.text).slice(0,28).join("")}</option>)}</select></label>
       <label>Museのメールアドレス<input type="text" inputMode="email" autoComplete="off" spellCheck={false} autoCapitalize="none" value={to} onChange={e=>{address(e.target.value);setNote("");setError("");}}/></label>

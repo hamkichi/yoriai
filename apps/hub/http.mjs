@@ -33,6 +33,17 @@ function page(query) {
   if(!/^\d{1,16}$/.test(a)||!/^\d{1,3}$/.test(l)) throw new HubError(400,"invalid_page");
   return [Number(a),Number(l)];
 }
+function windowPage(query, defaultLimit, maxLimit) {
+  for(const k of query.keys()) if(!["before","limit"].includes(k)||query.getAll(k).length!==1)
+    throw new HubError(400,"invalid_page");
+  const before=query.get("before"), raw=query.get("limit");
+  if(before!==null && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(before))
+    throw new HubError(400,"invalid_page");
+  if(raw!==null && !/^[1-9][0-9]{0,2}$/.test(raw))throw new HubError(400,"invalid_page");
+  const limit=raw===null?defaultLimit:Number(raw);
+  if(limit>maxLimit)throw new HubError(400,"invalid_page");
+  return [before,limit];
+}
 export function createHubServer(store, options={}) {
   const files=webFiles(options.webRoot);
   return createServer({requestTimeout:10_000,headersTimeout:5_000,maxHeaderSize:8192},async(req,res)=>{
@@ -54,9 +65,10 @@ export function createHubServer(store, options={}) {
         return json(res,out.duplicate?200:201,out);
       }
       const board=/^\/api\/rooms\/([0-9a-f-]{36})\/review-board(?:\/(labels|requests)|\/([0-9a-f-]{36})\/(complete|cancel))?$/.exec(path);
-      if(board && !url.search) {
+      if(board) {
         const [,room,op,id,action]=board;
-        if(get&&!op&&!id)return json(res,200,store.reviews.get(room));
+        if(get&&!op&&!id)return json(res,200,store.reviews.get(room,...windowPage(url.searchParams,20,50)));
+        if(url.search)throw new HubError(400,"invalid_page");
         if(post&&op==="labels")return json(res,200,store.reviews.setLabel(room,await body(req)));
         if(post&&op==="requests"){const out=store.reviews.create(room,await body(req));return json(res,out.duplicate?200:201,out);}
         if(post&&id)return json(res,200,store.reviews.act(room,id,action,await body(req)));
@@ -64,7 +76,7 @@ export function createHubServer(store, options={}) {
       }
       const job=/^\/api\/rooms\/([0-9a-f-]{36})\/jobs\/([0-9a-f-]{36})\/(approve|cancel)$/.exec(path);
       if(job && post && !url.search) return json(res,200,{job:store.act(job[1],job[2],job[3],await body(req))});
-      const route=/^\/api\/rooms\/([0-9a-f-]{36})\/(members|messages|manual-imports)$/.exec(path);
+      const route=/^\/api\/rooms\/([0-9a-f-]{36})\/(members|messages|manual-imports|history-window)$/.exec(path);
       if(!route) throw new HubError(404,"not_found");
       const [,id,resource]=route;
       if(resource==="members" && get && (!url.search || url.search==="?include=codex")) {
@@ -72,6 +84,7 @@ export function createHubServer(store, options={}) {
         // Older clients cannot approve asynchronous jobs.
         return json(res,200,{members:url.search ? members : members.filter(m=>m.role!=="codex")});
       }
+      if(resource==="history-window" && get) return json(res,200,store.historyWindow(id,...windowPage(url.searchParams,50,100)));
       if(resource==="messages" && get) return json(res,200,store.history(id,...page(url.searchParams)));
       if(resource==="manual-imports" && post && !url.search) {
         const out=store.importReply(id,await body(req)); return json(res,out.duplicate?200:201,out);

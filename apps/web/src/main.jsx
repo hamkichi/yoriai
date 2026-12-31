@@ -1,10 +1,10 @@
 import {ReviewBoard} from "./ReviewBoard.jsx";
 import {ManualMuse} from "./ManualMuse.jsx";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import * as Dialog from "@radix-ui/react-dialog";
 import { AtSign, Check, Hash, Layers, Menu, MessageSquare, Plus, Send, X, RotateCw } from "lucide-react";
-import { jobAction, addRoom, history, listRooms, members, mergeMessages, send } from "./api.mjs";
+import { jobAction, addRoom, historyWindow, jobRows, listRooms, members, mergeMessages, send } from "./api.mjs";
 import { diagnoseSynthetic } from "../../../packages/codex-adapter/diagnostics.mjs";
 import "./tokens.css";
 import s from "./ui.module.css";
@@ -102,14 +102,14 @@ function Job({message, onUpdate}) {
     let timer;
     async function refresh() {
       try {
-        const rows=await history(roomId,ctrl.signal,seq-1);
+        const rows=await jobRows(roomId,ctrl.signal,seq);
         if(ctrl.signal.aborted)return;
         onUpdate(prev=>mergeMessages(prev,rows));
         setCheck(0);
         // Keep polling while this job is known active, even if this response
         // was a stale snapshot from before it started; only a terminal
         // status (or a genuinely awaiting one) ends the loop.
-        const status=rows[0]?.job?.status;
+        const status=rows.find(m=>m.seq===seq)?.job?.status;
         if(["running","stopping"].includes(status) ||
             (["running","stopping"].includes(job.status) && status==="awaiting_owner"))
           timer=setTimeout(refresh,400);
@@ -148,20 +148,51 @@ function Conversation({room,setLocked}) {
   const [text,setText]=useState(""), [targets,setTargets]=useState([]), [pick,setPick]=useState(false), [index,setIndex]=useState(0);
   const [phase,setPhase]=useState("edit"), [note,setNote]=useState(""), [error,setError]=useState("");
   const editor=useRef(null), pane=useRef(null), choices=useRef(null), pending=useRef(null), busy=useRef(false), openButton=useRef(null), typing=useRef(false);
+  const oldBusy=useRef(false), oldAbort=useRef(null), anchor=useRef(null), stick=useRef(true);
+  const [loadingOlder,setLoadingOlder]=useState(false), [olderError,setOlderError]=useState("");
+  // Appends from another tab can leave a gap above the newly loaded tail. Each
+  // gap is traversed using its first newer row, never an offset into a moving list.
+  const gaps=log.filter((m,i)=>m.seq>(i?log[i-1].seq:0)+1);
+  function rememberAnchor(){
+    const box=pane.current;if(!box)return;
+    const top=box.getBoundingClientRect().top;
+    const row=Array.from(box.querySelectorAll("[data-seq]")).find(el=>el.getBoundingClientRect().bottom>top);
+    if(row)anchor.current={seq:row.dataset.seq,y:row.getBoundingClientRect().top};
+  }
+  async function loadOlder(cursor=gaps.at(-1)?.id){
+    if(!cursor||oldBusy.current)return;
+    const ctrl=new AbortController();oldAbort.current=ctrl;oldBusy.current=true;setLoadingOlder(true);setOlderError("");
+    try{
+      const page=await historyWindow(room.id,ctrl.signal,cursor);
+      if(ctrl.signal.aborted)return;
+      rememberAnchor();
+      setLog(prev=>mergeMessages(prev,page.messages));
+    }catch(e){if(!ctrl.signal.aborted)setOlderError(e.message);}
+    finally{if(!ctrl.signal.aborted){oldBusy.current=false;setLoadingOlder(false);}}
+  }
+  useEffect(()=>()=>oldAbort.current?.abort(),[]);
+  const paging={canLoadOlder:gaps.length>0,loadingOlder,loadOlder:()=>loadOlder(),olderError};
   const candidates=people.filter(p=>p.kind==="agent"&&p.active&&!targets.includes(p.id));
   const lock=phase!=="edit";
   function focusEditor(){requestAnimationFrame(()=>editor.current?.focus());}
   function pickMember(id) {if(typing.current)setText(t=>t.endsWith("@")?t.slice(0,-1):t);typing.current=false;setTargets(prev=>prev.includes(id)?prev:[...prev,id]);setPick(false);focusEditor();}
   useEffect(()=>{
     const ctrl=new AbortController();
-    setReady(false);setLoadError("");
-    Promise.all([members(room.id,ctrl.signal),history(room.id,ctrl.signal)]).then(([data,rows])=>{
+    setLoadError("");
+    Promise.all([members(room.id,ctrl.signal),historyWindow(room.id,ctrl.signal)]).then(([data,rows])=>{
       if(ctrl.signal.aborted)return;
-      setPeople(data.members);setLog(rows);setReady(true);
+      setPeople(data.members);setLog(prev=>mergeMessages(prev,rows.messages));setReady(true);
     }).catch(e=>{if(!ctrl.signal.aborted)setLoadError(e.message);});
     return ()=>ctrl.abort();
   },[room.id,reload]);
-  useEffect(()=>{if(pane.current)pane.current.scrollTop=pane.current.scrollHeight;},[log.length]);
+  useLayoutEffect(()=>{
+    const box=pane.current;if(!box)return;
+    const keep=anchor.current;anchor.current=null;
+    if(keep){
+      const el=box.querySelector('[data-seq="'+keep.seq+'"]');
+      if(el)box.scrollTop+=el.getBoundingClientRect().top-keep.y;
+    }else if(stick.current)box.scrollTop=box.scrollHeight;
+  },[log]);
   useEffect(()=>{if(pick&&!typing.current)choices.current?.focus();},[pick]);
   function openPicker(fromTyping=false){if(!lock && candidates.length){typing.current=fromTyping;setIndex(0);setPick(true);}}
   async function submit() {
@@ -179,17 +210,18 @@ function Conversation({room,setLocked}) {
   }
   const names=Object.fromEntries(people.map(p=>[p.id,p.name]));
   function closePicker(){setPick(false);if(typing.current)focusEditor();else openButton.current?.focus();}
-  return <><section className={s.thread} ref={pane} aria-label="会話履歴">
+  return <><section className={s.thread} ref={pane} onScroll={e=>{const b=e.currentTarget;stick.current=b.scrollHeight-b.scrollTop-b.clientHeight<4;}} aria-label="会話履歴">
     {loadError?<div role="alert">{loadError} <button onClick={()=>setReload(n=>n+1)}>履歴を再取得</button></div>
     :!ready?<p>履歴を読み込み中…</p>:!log.length?<div className={s.intro}><Icon as={MessageSquare}/><h2>最初のひとことをどうぞ。</h2>
         <p>自分だけのメモも、参加者への相談もここに。<br/>返信がほしい相手は「宛先」で選べます。</p></div>
-    :<ol className={s.messages}>{log.map(m=><li key={m.id} className={m.kind==="human"?s.mine:s.theirs}>
-      <div className={s.byline}><strong>{m.provenance==="manual-muse"?"あなたが手動取り込み（Muse返信・出所未確認）":names[m.senderId]??"参加者"}</strong><time dateTime={m.createdAt} title={new Date(m.createdAt).toLocaleString("ja-JP")}>{new Date(m.createdAt).toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"})}</time></div>
-      <div className={s.bubble}>{m.targets.length>0&&<div className={s.to}>{m.targets.map(t=>"@"+(names[t]??"参加者")).join("、")}</div>}{m.text}</div>{m.job&&<Job message={m} onUpdate={setLog}/>}</li>)}</ol>}
+    : <>{olderError&&<p role="alert">{olderError}</p>}<ol className={s.messages}>{log.map((m,i)=><li key={m.id} className={m.kind==="human"?s.mine:s.theirs}>
+      {m.seq>(i?log[i-1].seq:0)+1&&<button disabled={loadingOlder} onClick={()=>loadOlder(m.id)}>以前の発言を読み込む</button>}
+      <div data-seq={m.seq}><div className={s.byline}><strong>{m.provenance==="manual-muse"?"あなたが手動取り込み（Muse返信・出所未確認）":names[m.senderId]??"参加者"}</strong><time dateTime={m.createdAt} title={new Date(m.createdAt).toLocaleString("ja-JP")}>{new Date(m.createdAt).toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"})}</time></div>
+      <div className={s.bubble}>{m.targets.length>0&&<div className={s.to}>{m.targets.map(t=>"@"+(names[t]??"参加者")).join("、")}</div>}{m.text}</div>{m.job&&<Job message={m} onUpdate={setLog}/>}</div></li>)}</ol></>}
     </section><section className={s.composer} aria-label="発言を書く">
       <div className={s.tools}><button ref={openButton} aria-haspopup="listbox" aria-expanded={pick} onClick={()=>openPicker()} disabled={!ready||lock||!candidates.length}><Icon as={AtSign}/>宛先</button>
-        <ReviewBoard room={room} log={log} disabled={!ready||lock} onHistory={()=>setReload(n=>n+1)}/>
-        <ManualMuse room={room} log={log} disabled={!ready||lock} onImport={rows=>rows?setLog(prev=>mergeMessages(prev,rows)):setReload(n=>n+1)}/>
+        <ReviewBoard paging={paging} room={room} log={log} disabled={!ready||lock} onHistory={()=>setReload(n=>n+1)}/>
+        <ManualMuse paging={paging} room={room} log={log} disabled={!ready||lock} onImport={rows=>rows?setLog(prev=>mergeMessages(prev,rows)):setReload(n=>n+1)}/>
         {targets.map(t=><button key={t} disabled={lock} className={s.chip} aria-label={names[t]+"を宛先から外す"} onClick={()=>setTargets(targets.filter(v=>v!==t))}><Icon as={Check}/>{names[t]}<Icon as={X}/></button>)}
       </div>
       {pick&&<div ref={choices} tabIndex={0} role="listbox" aria-label="宛先の候補" aria-activedescendant={"member-"+index} className={s.options}

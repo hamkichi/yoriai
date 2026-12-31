@@ -23,6 +23,29 @@ async function stop() {
 async function button(page,name) {return page.getByRole("button",{name,exact:true}).filter({visible:true}).first().click();}
 async function shown(locator) {await locator.waitFor({state:"visible",timeout:8000});}
 async function count(page,n) {await page.waitForFunction(n=>document.querySelectorAll("ol li").length===n,n,{timeout:8000});}
+async function expandHistory(page,total) {
+  await count(page,Math.min(50,total));
+  let n=Math.min(50,total);
+  while(n<total){
+    const region=page.getByRole("region",{name:"会話履歴"});
+    await region.evaluate(e=>{e.scrollTop=0;});
+    const anchor=await region.locator("[data-seq]").first().evaluate(e=>({seq:e.dataset.seq,top:e.getBoundingClientRect().top}));
+    await region.getByRole("button",{name:"以前の発言を読み込む"}).first().click();
+    n=Math.min(total,n+50);await count(page,n);
+    const y=await region.locator('[data-seq="'+anchor.seq+'"]').evaluate(e=>e.getBoundingClientRect().top);
+    assert.ok(Math.abs(y-anchor.top)<4,"visible message anchor moved on prepend: "+(y-anchor.top));
+  }
+}
+async function dialogHistory(dialog,select,targetId){
+  const initially=await select.locator("option").last().getAttribute("value");
+  await select.selectOption(initially);
+  while(await select.locator('option[value="'+targetId+'"]').count()===0) {
+    const count=await select.locator("option").count();
+    await dialog.getByRole("button",{name:"以前の発言を読み込む",exact:true}).click();
+    await select.locator("option").nth(count).waitFor({state:"attached"});
+    assert.equal(await select.inputValue(),initially);
+  }
+}
 async function fits(page) {
   const layout=await page.evaluate(()=>({doc:document.documentElement.scrollWidth,w:innerWidth,
     main:document.querySelector("main").getBoundingClientRect().right,
@@ -97,9 +120,9 @@ try {
       const r=await page.request.post(origin+path,{headers:{Origin:origin},data:{requestId:"page-"+i,text:"資料 "+i,targets:[]}});
       assert.equal(r.status(),201);
     }
-    await page.reload();await count(page,102);await fits(page);
+    await page.reload();await expandHistory(page,102);await fits(page);
     // Restart the actual Node process, retaining its temporary SQLite directory.
-    await stop();await start();await page.reload();await count(page,102);
+    await stop();await start();await page.reload();await expandHistory(page,102);
     assert.equal(await page.locator("ol li").last().getByText("資料 97",{exact:true}).count(),1);
     for (const outcome of ["stop","complete","disconnect"]) {
       await edit.fill("合成依頼");
@@ -113,7 +136,7 @@ try {
         await shown(page.getByText(/停止済み/));await count(page,103);
       } else if(outcome==="disconnect") {
         await shown(page.getByText(/応答中/));
-        await stop();await start();await page.reload();await count(page,106);
+        await stop();await start();await page.reload();await expandHistory(page,106);
         await shown(page.getByText(/結果は未確定です。自動再送しません/));
         await shown(page.getByText(/実Codexは未接続.*未診断。料金条件未確認：送信していません/));
         await fits(page);
@@ -122,7 +145,7 @@ try {
         assert.equal(job.billingSafety,"unknown");
       } else {
         await count(page,105);
-        await stop();await start();await page.reload();await count(page,105);
+        await stop();await start();await page.reload();await expandHistory(page,105);
         await shown(page.getByText("Codex (Mock) が依頼を受け取りました。",{exact:true}));
       }
     }
@@ -157,6 +180,7 @@ try {
     await count(page,before+1);
     await shown(page.getByText(/応答済み/).last());
     // Inspect only a synthetic draft. Capture and cancel its navigation before any external handler.
+    await page.reload();await count(page,50);
     const marker="fixture-"+crypto.randomUUID(), recipient=marker+"@muse.ai", wire=[];
     page.on("request",req=>wire.push(req.url()+" "+(req.postData()||"")));
     await page.evaluate(()=>{
@@ -167,6 +191,7 @@ try {
       },true);
     });
     await button(page,"Muse手動ブリッジ");const dlg=page.getByRole("dialog");
+    await dialogHistory(dlg,dlg.getByRole("combobox",{name:"共有する発言",exact:true}),rows[0].id);
     await dlg.getByLabel("共有する発言").selectOption(rows[0].id);
     await dlg.getByLabel("Museのメールアドレス").fill(recipient+"?cc=x");
     await button(page,"内容を確認");await shown(dlg.getByRole("alert"));
@@ -183,7 +208,7 @@ try {
     await button(page,"返信の取り込み");const pasted="手動の貼り付け @codex # % 📨";
     await dlg.getByLabel("取り込む返信の本文").fill(pasted);await button(page,"内容を確認");
     await shown(dlg.getByText(pasted,{exact:true}));const size=await page.locator("ol li").count();
-    await button(page,"確認して部屋に追加");await count(page,size+1);await page.reload();await count(page,size+1);
+    await button(page,"確認して部屋に追加");await count(page,size+1);await page.reload();await count(page,50);
     assert.match(await page.locator("ol li").last().innerText(),/手動取り込み.*出所未確認/);
     const imported=(await get(page,path+"?after="+size)).messages;
     assert.equal(imported.length,1);assert.equal(imported[0].text,pasted);assert.deepEqual(imported[0].targets,[]);
@@ -197,13 +222,27 @@ try {
       await board.getByRole("combobox",{name:"レビューの宛先",exact:true}).selectOption(id+":writer");
       await button(page,"この発言のレビューを依頼");await shown(board.getByText("依頼中",{exact:true}));
     }
+    await dialogHistory(board,board.getByRole("combobox",{name:"対象の発言",exact:true}),rows[0].id);
     await review();await button(page,"依頼を取り消す");await shown(board.getByText("取消",{exact:true}));
     await review();await fits(page);await button(page,"Mockの返信を生成");
     await shown(board.getByText("完了",{exact:true}));await button(page,"閉じる");
     await count(page,size+2);assert.match(await page.locator("ol li").last().innerText(),/レビュー見本/);
-    await page.reload();await count(page,size+2);await button(page,"役割とレビュー");
+    await page.reload();await count(page,50);await button(page,"役割とレビュー");
     await shown(board.getByText("完了",{exact:true}));await shown(board.getByText("取消",{exact:true}));
+    assert.equal(await board.getByText(/^発言 #1 →/).count(),2);
     assert.equal(await role.inputValue(),"観察");await button(page,"閉じる");
+    const boardURL=origin+"/api/rooms/"+id+"/review-board";
+    async function makeReview(i){
+      const r=await page.request.post(boardURL+"/requests",{headers:{Origin:origin},data:{requestId:"page-review-"+i,sourceId:rows[0].id,targetId:id+":reviewer",type:"review"}});
+      assert.equal(r.status(),201);
+    }
+    for(let i=0;i<21;i++)await makeReview(i);
+    await button(page,"役割とレビュー");await shown(board.getByText("依頼中",{exact:true}).first());
+    assert.equal(await board.getByText("依頼中",{exact:true}).count(),20);
+    assert.equal(await board.getByText("完了",{exact:true}).count(),0);
+    await makeReview(21);await button(page,"以前のレビュー依頼を表示");
+    await shown(board.getByText("完了",{exact:true}));assert.equal(await board.getByText("依頼中",{exact:true}).count(),21);
+    await button(page,"閉じる");
     const r=await page.request.get(origin+"/manifest.webmanifest");assert.equal((await r.json()).display,"standalone");
     await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
     assert.deepEqual(await page.evaluate(async()=>({caches:await caches.keys(),storage:localStorage.length,session:sessionStorage.length})),
