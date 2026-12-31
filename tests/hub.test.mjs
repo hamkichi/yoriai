@@ -234,3 +234,31 @@ test("keyset windows remain bounded, room-local and stable across appends and re
     assert.deepEqual((await(await get(a+"/messages?after=2&limit=2")).json()).messages.map(x=>x.id),ids.slice(2,4));
   });
 }));
+
+test("latest history reads existing high sequence numbers without raising the write quota",()=>temporary(async file=>{
+  const store=openStore(file);
+  let id,other;
+  try {
+    id=store.createRoom(roomInput).room.id;
+    other=store.createRoom({name:"別室",requestId:"other"}).room.id;
+  } finally {store.close();}
+  // Isolated v3 fixture: sparse IDs above today's allowed write range.
+  const db=new DatabaseSync(file);
+  try {
+    const add=db.prepare("INSERT INTO messages VALUES(?,?,?,'owner','human','fixture','[]',NULL,'2026-01-01')");
+    for(const [room,seq,mid] of [[id,9999,"a"],[id,10001,"b"],[id,24000,"c"],[other,30000,"d"]])
+      add.run(room,seq,mid);
+  } finally {db.close();}
+  const reopened=openStore(file);
+  try {
+    const latest=reopened.historyWindow(id,null,2);
+    assert.deepEqual(latest.messages.map(m=>m.seq),[10001,24000]);
+    assert.equal(latest.nextBefore,"b");
+    const older=reopened.historyWindow(id,latest.nextBefore,2);
+    assert.deepEqual(older.messages.map(m=>m.seq),[9999]);
+    assert.equal(older.nextBefore,null);
+    assert.throws(()=>reopened.historyWindow(id,"d",1),e=>e.status===404);
+    assert.deepEqual(reopened.history(id,10000,2).messages.map(m=>m.id),["b","c"]);
+    assert.throws(()=>reopened.send(id,{requestId:"still-full",text:"メモ",targets:[]}),e=>e.status===429);
+  } finally {reopened.close();}
+}));
