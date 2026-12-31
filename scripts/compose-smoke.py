@@ -75,12 +75,20 @@ def main():
         check(len(reply) == 2 and reply[1]['senderId'] == guest and reply[1]['kind'] == 'mock' and
               reply[1]['replyTo'] == reply[0]['id'], 'selected guest Mock did not respond')
         messages += reply
+        left = request(roster, {'candidateId': guest, 'joined': False, 'revision': 1}, 201)
+        check(left['revision'] == 2 and guest not in [m['id'] for m in left['members']], 'guest still joined')
         subprocess.run(compose + ['down'], check=True)
         subprocess.run(compose + ['up', '--wait', '--wait-timeout', '90'], check=True)
         check(request('/healthz') == {'ok': True, 'mode': 'mock-local'} and
               request('/api/rooms')['rooms'] == [room] and request(path)['messages'] == messages,
               'room/history not restored')
-        check(sum(m['id'] == guest for m in request(roster)['members']) == 1, 'Mock membership not restored')
+        saved = next(c for c in request(roster)['candidates'] if c['id'] == guest)
+        check(not saved['joined'] and saved['revision'] == 2, 'departure not restored')
+        back = request(roster, {'candidateId': guest, 'joined': True, 'revision': 2}, 201)
+        check(sum(m['id'] == guest for m in back['members']) == 1 and back['revision'] == 3, 'Mock did not rejoin')
+        check(len(request(path, {'requestId':'compose-rejoined','text':'再試験','targets':[guest],
+                                'targetRevisions':{guest:3}}, 201)['messages']) == 2, 'no reply after rejoining')
+        print('PASS: departure persisted through down/up, history intact, explicit rejoin and reply', flush=True)
         print('PASS: room-scoped guest Mock join, duplicate, reply and persistence', flush=True)
         print('PASS: loopback, non-root, health, UI bundle, Mock reply, down/up and history', flush=True)
     finally:

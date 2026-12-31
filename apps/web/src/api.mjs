@@ -12,6 +12,10 @@ export async function request(path, input, signal) {
       if (response.status === 429) throw new Failure("上限に達しました。別の部屋でお試しください。");
       if (response.status === 409) {
         const {error} = await response.json();
+        if (error === "mock_left" || error === "mock_membership_changed") {
+          const failure=new Failure(error==="mock_left"?"宛先のMockは退室済みです。退室した宛先を外してください。":"参加状態が変わりました。現在の状態を確認し、宛先は選び直してください。");
+          failure.rosterChanged=true;throw failure;
+        }
         if (error === "codex_busy") throw new Failure("この部屋のCodex依頼が残っています。先に承認または停止してください。");
         throw new Failure("以前の操作と内容が一致しません。履歴を確認してください。");
       }
@@ -91,4 +95,11 @@ export function mergeReviewMutation(previous,board,created) {
     else if(created)reviews=[row,...reviews];
   }
   return {...previous,people:board.people,reviews};
+}
+
+/** Revisions sum per-guest transition counters, persisted in the same room DB. */
+export function newerRoster(room,previous,incoming) {
+  if(incoming?.roomId!==room || !Number.isSafeInteger(incoming.revision) || incoming.revision<0)
+    return previous;
+  return previous?.roomId===room && previous.revision>=incoming.revision ? previous : incoming;
 }

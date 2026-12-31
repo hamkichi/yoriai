@@ -5,7 +5,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { createRoot } from "react-dom/client";
 import * as Dialog from "@radix-ui/react-dialog";
 import { AtSign, Check, Hash, Layers, Menu, MessageSquare, Plus, Send, X, RotateCw } from "lucide-react";
-import { jobAction, addRoom, historyWindow, jobRows, listRooms, members, mergeMessages, send } from "./api.mjs";
+import { jobAction, addRoom, historyWindow, jobRows, listRooms, members, mergeMessages, newerRoster, send } from "./api.mjs";
 import { diagnoseSynthetic } from "../../../packages/codex-adapter/diagnostics.mjs";
 import "./tokens.css";
 import s from "./ui.module.css";
@@ -144,7 +144,7 @@ function Job({message, onUpdate}) {
 }
 
 function Conversation({room,setLocked}) {
-  const [people,setPeople]=useState([]), [log,setLog]=useState([]), [reload,setReload]=useState(0);
+  const [roster,setRoster]=useState(null), [log,setLog]=useState([]), [reload,setReload]=useState(0);
   const [ready,setReady]=useState(false), [loadError,setLoadError]=useState("");
   const [text,setText]=useState(""), [targets,setTargets]=useState([]), [pick,setPick]=useState(false), [index,setIndex]=useState(0);
   const [phase,setPhase]=useState("edit"), [note,setNote]=useState(""), [error,setError]=useState("");
@@ -173,22 +173,23 @@ function Conversation({room,setLocked}) {
   }
   useEffect(()=>()=>oldAbort.current?.abort(),[]);
   const paging={canLoadOlder:gaps.length>0,loadingOlder,loadOlder:()=>loadOlder(),olderError};
-  // Membership is append-only. A delayed GET from before an addition must not erase it.
-  const mergePeople=useCallback(rows=>setPeople(prev=>{
-    const all=new Map(prev.map(p=>[p.id,p]));
-    for(const p of rows)if(p.roomId===room.id)all.set(p.id,p);
-    return [...all.values()];
-  }),[room.id]);
+  const selectedRevision=useRef(new Map());
+  const mergePeople=useCallback(data=>setRoster(prev=>newerRoster(room.id,prev,data)),[room.id]);
+  const people=roster?.members??[], guests=roster?.candidates??[];
+  const outdated=targets.filter(t=>{
+    const c=guests.find(c=>c.id===t);
+    return c&&(!c.joined||c.revision!==selectedRevision.current.get(t));
+  });
   const candidates=people.filter(p=>p.kind==="agent"&&p.active&&!targets.includes(p.id));
   const lock=phase!=="edit";
   function focusEditor(){requestAnimationFrame(()=>editor.current?.focus());}
-  function pickMember(id) {if(typing.current)setText(t=>t.endsWith("@")?t.slice(0,-1):t);typing.current=false;setTargets(prev=>prev.includes(id)?prev:[...prev,id]);setPick(false);focusEditor();}
+  function pickMember(id) {const guest=guests.find(c=>c.id===id);if(guest)selectedRevision.current.set(id,guest.revision);if(typing.current)setText(t=>t.endsWith("@")?t.slice(0,-1):t);typing.current=false;setTargets(prev=>prev.includes(id)?prev:[...prev,id]);setPick(false);focusEditor();}
   useEffect(()=>{
     const ctrl=new AbortController();
     setLoadError("");
     Promise.all([members(room.id,ctrl.signal),historyWindow(room.id,ctrl.signal)]).then(([data,rows])=>{
       if(ctrl.signal.aborted)return;
-      mergePeople(data.members);setLog(prev=>mergeMessages(prev,rows.messages));setReady(true);
+      mergePeople(data);setLog(prev=>mergeMessages(prev,rows.messages));setReady(true);
     }).catch(e=>{if(!ctrl.signal.aborted)setLoadError(e.message);});
     return ()=>ctrl.abort();
   },[room.id,reload,mergePeople]);
@@ -203,19 +204,22 @@ function Conversation({room,setLocked}) {
   useEffect(()=>{if(pick&&!typing.current)choices.current?.focus();},[pick]);
   function openPicker(fromTyping=false){if(!lock && candidates.length){typing.current=fromTyping;setIndex(0);setPick(true);}}
   async function submit() {
-    if (!ready || busy.current || !text.trim())return;
+    if (!ready || busy.current || !text.trim() || (!pending.current && outdated.length))return;
     busy.current=true; setPhase("sending");setLocked(true);setNote("");setError("");setPick(false);
-    pending.current ??= {requestId:crypto.randomUUID(),text:text.trim(),targets:[...targets]};
+    if(!pending.current){
+      const versions=Object.fromEntries(targets.filter(t=>selectedRevision.current.has(t)).map(t=>[t,selectedRevision.current.get(t)]));
+      pending.current={requestId:crypto.randomUUID(),text:text.trim(),targets:[...targets],...(Object.keys(versions).length?{targetRevisions:versions}:{})};
+    }
     try {
       const result=await send(room.id,pending.current);
       setLog(prev=>mergeMessages(prev,result.messages));setText("");setTargets([]);setPhase("edit");
       setNote(result.duplicate?"保存済みの送信を確認しました。":"送信しました。");pending.current=null;setLocked(false);focusEditor();
     } catch(e) {
       setError(e.message);setPhase(e.unknown?"unknown":"edit");
-      if(!e.unknown){pending.current=null;setLocked(false);}
+      if(!e.unknown){pending.current=null;setLocked(false);if(e.rosterChanged)setReload(n=>n+1);}
     } finally { busy.current=false; }
   }
-  const names=Object.fromEntries(people.map(p=>[p.id,p.name]));
+  const names=Object.fromEntries([...people,...guests].map(p=>[p.id,p.name]));
   function closePicker(){setPick(false);if(typing.current)focusEditor();else openButton.current?.focus();}
   return <><section className={s.thread} ref={pane} onScroll={e=>{const b=e.currentTarget;stick.current=b.scrollHeight-b.scrollTop-b.clientHeight<4;}} aria-label="会話履歴">
     {loadError?<div role="alert">{loadError} <button onClick={()=>setReload(n=>n+1)}>履歴を再取得</button></div>
@@ -227,17 +231,18 @@ function Conversation({room,setLocked}) {
       <div className={s.bubble}>{m.targets.length>0&&<div className={s.to}>{m.targets.map(t=>"@"+(names[t]??"参加者")).join("、")}</div>}{m.text}</div>{m.job&&<Job message={m} onUpdate={setLog}/>}</div></li>)}</ol></>}
     </section><section className={s.composer} aria-label="発言を書く">
       <div className={s.tools}><button ref={openButton} aria-haspopup="listbox" aria-expanded={pick} onClick={()=>openPicker()} disabled={!ready||lock||!candidates.length}><Icon as={AtSign}/>宛先</button>
-        <MockParticipants room={room} disabled={!ready||lock} onMembers={mergePeople}/>
+        <MockParticipants snapshot={roster} room={room} disabled={!ready||lock} onMembers={mergePeople}/>
         <ReviewBoard paging={paging} room={room} log={log} disabled={!ready||lock} onHistory={()=>setReload(n=>n+1)}/>
         <ManualMuse paging={paging} room={room} log={log} disabled={!ready||lock} onImport={rows=>rows?setLog(prev=>mergeMessages(prev,rows)):setReload(n=>n+1)}/>
         {targets.map(t=><button key={t} disabled={lock} className={s.chip} aria-label={names[t]+"を宛先から外す"} onClick={()=>setTargets(targets.filter(v=>v!==t))}><Icon as={Check}/>{names[t]}<Icon as={X}/></button>)}
       </div>
-      {pick&&<div ref={choices} tabIndex={0} role="listbox" aria-label="宛先の候補" aria-activedescendant={"member-"+index} className={s.options}
+      {outdated.length>0&&<p role="status" className={s.alert}>参加状態が変わった宛先：{outdated.map(t=>names[t]).join("、")}。送信せず、宛先を外して選び直してください。</p>}
+      {pick&&candidates.length>0&&<div ref={choices} tabIndex={0} role="listbox" aria-label="宛先の候補" aria-activedescendant={"member-"+index} className={s.options}
         onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setPick(false);}}
         onKeyDown={e=>{
           if(e.nativeEvent.isComposing)return;
           if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();setIndex((index+(e.key==="ArrowDown"?1:-1)+candidates.length)%candidates.length);}
-          if(e.key==="Enter"||e.key===" "){e.preventDefault();pickMember(candidates[index].id);}
+          if(e.key==="Enter"||e.key===" "){e.preventDefault();if(candidates[index])pickMember(candidates[index].id);}
           if(e.key==="Escape"){e.preventDefault();closePicker();}
         }}>{candidates.map((m,i)=><div id={"member-"+i} key={m.id} role="option" aria-selected={i===index} onMouseDown={e=>e.preventDefault()} onClick={()=>pickMember(m.id)}>{m.name}</div>)}</div>}
       <label className={s.sr} htmlFor="message">メッセージ</label>
@@ -250,7 +255,7 @@ function Conversation({room,setLocked}) {
           if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();submit();}
         }}/>
       <div className={s.sendrow}><small>本文の @ だけでは呼び出しません。</small>
-        <button className={s.primary} disabled={!ready||!text.trim()||lock} onClick={submit}><Icon as={Send}/>{phase==="sending"?"送信中…":"送信"}</button></div>
+        <button className={s.primary} disabled={!ready||!text.trim()||lock||outdated.length>0} onClick={submit}><Icon as={Send}/>{phase==="sending"?"送信中…":"送信"}</button></div>
       {error&&<div role="alert" className={s.alert}>{error} {phase==="unknown"&&<button onClick={submit}><Icon as={RotateCw}/>同じ内容で確認</button>}
         {phase==="unknown"&&<button onClick={()=>{pending.current=null;setPhase("edit");setText("");setTargets([]);setError("");setLocked(false);setReload(n=>n+1);}}>再送せず履歴を見る</button>}</div>}
       <div className={s.status} role="status">{note&&<span>{note}</span>} 実Codexは未接続・Mockのみ。{realCodexStatus.message}</div>
