@@ -2,6 +2,7 @@
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 const scenario=process.argv[2];
+const grok=process.argv[3]==="grok-acp-fixture";
 const sid=scenario==="repeat-session"?"reused-session":randomUUID();
 const out=x=>process.stdout.write(JSON.stringify({jsonrpc:"2.0",...x})+"\n");
 const respond=(id,result)=>out({id,result});
@@ -16,7 +17,21 @@ for await (const line of createInterface({input:process.stdin,crlfDelay:Infinity
   if(phase==="init"){
     check(m.method==="initialize" && m.id===1 && m.params.protocolVersion===1 &&
       Object.keys(m.params.clientCapabilities).length===0);
-    phase="new";respond(1,{protocolVersion:scenario==="bad-version"?2:1,agentCapabilities:{},authMethods:[]});
+    const cached={id:"cached_token",name:"Synthetic session"}, key={id:"xai.api_key",name:"Synthetic key"};
+    const authMethods=!grok || scenario==="empty-auth"?[]:scenario==="key-only"?[key]:
+      scenario==="unknown-auth"?[cached,{id:"other",name:"Unknown"}]:
+      scenario==="duplicate-auth"?[cached,cached]:scenario==="extra-field"?[{...cached,unsafe:"fixture"}]:
+      scenario==="cached-only"?[cached]:[key,cached];
+    phase=grok?"auth":"new";
+    respond(1,{protocolVersion:scenario==="bad-version"?2:1,agentCapabilities:{},authMethods});
+  }else if(phase==="auth"){
+    check(m.id===4 && m.method==="authenticate" && JSON.stringify(m.params)===
+      JSON.stringify({methodId:"cached_token",_meta:{headless:true}}));
+    phase="new";
+    if(scenario==="auth-error")out({id:4,error:{code:-32000,message:"Synthetic auth failed"}});
+    else if(scenario==="wrong-auth-id")respond(2,{});
+    else if(scenario==="interactive-auth")respond(4,{url:"synthetic-only"});
+    else respond(4,{});
   }else if(phase==="new"){
     check(m.method==="session/new" && m.id===2 && m.params.cwd==="/synthetic-room" && m.params.mcpServers.length===0);
     phase="prompt";respond(2,{sessionId:sid});

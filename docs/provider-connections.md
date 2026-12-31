@@ -20,6 +20,8 @@ Googleは無改変の公式ランタイムを第三者UIから呼ぶことを認
 
 ## Grok：選んだモデルまで確認する
 
+[合成peerでの差分試験](grok-acp-fixture.md)では、公式例で確認できる認証方式IDの交換だけを模擬します。実認証やモデル利用はしません。
+
 公式CLIはブラウザでの本人ログインをサポートし、他のアプリから `grok agent stdio` を使えます。本文は `session/update`、終了情報は元の `session/prompt` の応答に届きます。キーによる認証も別にあるため、実効の認証方法・モデル・接続先が不明なら使いません。継続・再開や作業ディレクトリの共有を既定にせず、新規セッションを会話ごとに分けます。[端末ログイン](https://docs.grok.com/build/overview)・[ヘッドレスとACP](https://docs.grok.com/build/cli/headless-scripting)・[設定上書き](https://docs.grok.com/build/settings/reference)
 
 X Subscriptionでは、対象の他社モデルは最初の依頼から前払い残高を消費し、自社モデルも週枠を超えると前払いの対象になります。新規購入をしないこと、自動追加購入をオフにすること、既存残高を使わないことは別です。旧契約には異なる超過利用条件があります。Grok経由でClaude/Geminiを呼べても、本人のClaude/Google契約を部屋に招待できたことにはなりません。[Grokの超過利用](https://docs.grok.com/build/agents-window/help/account-and-billing/overages)

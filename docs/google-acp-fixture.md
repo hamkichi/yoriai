@@ -2,6 +2,8 @@
 
 これはローカル試験用の通信部品です。Googleへの接続機能ではありません。[接続経路の調査と実機判断](provider-connections.md)のうち、標準入出力での限定的な往復だけを再現します。Hub、コンテナの起動手順、アプリの設定やUIには配線していません。最初の実機接続候補は引き続きCodexです。
 
+Grok向けの合成変形も同じtransportを使います。[方式申告の差分と未確認事項](grok-acp-fixture.md)は別表にまとめています。
+
 ## 合成試験の実行
 
 Node 24のリポジトリ直下で `node --test tests/acp-fixture.test.mjs`。新しいブラウザや外部CLIは必要ありません。通常の `npm test` にも含まれます。
