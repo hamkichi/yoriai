@@ -1,0 +1,37 @@
+name: Local Mock in Docker Compose
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/compose-smoke.yml'
+      - 'scripts/compose-smoke.py'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'compose.yaml'
+      - 'package*.json'
+      - 'apps/**'
+      - 'packages/**'
+
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    if: github.repository == 'hamkichi/yoriai' && !github.event.repository.private && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Check out the exact public PR head without credentials
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git init -q
+          git fetch --quiet --no-tags --depth=1 https://github.com/hamkichi/yoriai.git "$HEAD_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          echo "Testing $HEAD_SHA"
+      - name: Build, start, check Mock and persistence, then remove test resources
+        run: python3 scripts/compose-smoke.py
