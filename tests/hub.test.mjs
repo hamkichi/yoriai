@@ -177,7 +177,7 @@ test("v2 migration preserves old imports; explicit pending/completed survive res
     room=store.createRoom(roomInput).room.id;
     before=store.importReply(room,{requestId:"prior",text:"@codex 合成返信"}).messages[0];source=before.id;
   }finally{store.close();}
-  const old=new DatabaseSync(file);old.exec("DROP TABLE room_labels; DROP TABLE room_reviews; PRAGMA user_version=2");old.close();
+  const old=new DatabaseSync(file);old.exec("DROP TABLE room_mock_guests; DROP TABLE room_labels; DROP TABLE room_reviews; PRAGMA user_version=2");old.close();
   const req={type:"review",sourceId:source,targetId:room+":writer",requestId:"op"};
   store=openStore(file);
   try{
@@ -261,4 +261,65 @@ test("latest history reads existing high sequence numbers without raising the wr
     assert.deepEqual(reopened.history(id,10000,2).messages.map(m=>m.id),["b","c"]);
     assert.throws(()=>reopened.send(id,{requestId:"still-full",text:"メモ",targets:[]}),e=>e.status===429);
   } finally {reopened.close();}
+}));
+
+test("fixed Mock participants join only the selected room and never acquire review or Codex powers",()=>fixture(":memory:",async({post,get})=>{
+  const a=(await(await post(api,roomInput)).json()).room.id;
+  const b=(await(await post(api,{name:"別室",requestId:"b"})).json()).room.id;
+  const path=id=>api+"/"+id+"/mock-participants", messages=id=>api+"/"+id+"/messages";
+  const roster=async id=>(await(await get(path(id))).json());
+  const before=await roster(a);
+  assert.equal(before.members.length,4);assert.equal(before.candidates.length,4);
+  assert.ok(before.candidates.every(c=>!c.joined&&c.name.endsWith("(Mock)")));
+  const grok=before.candidates.find(c=>c.name==="Grok (Mock)");
+  const cmd={candidateId:grok.id};
+  assert.equal((await post(messages(a),{requestId:"pre",text:"試験",targets:[grok.id]})).status,400);
+  for(const bad of [cmd,{candidateId:"grok"},{candidateId:b+":demo-real"},{candidateId:b+":codex"},{...cmd,role:"reviewer"},{candidateId:"https://invalid.example"}])
+    assert.equal((await post(path(b),bad)).status,400);
+  assert.equal((await post(path(a),cmd,{Origin:"null"})).status,403);
+  assert.equal((await post(path(a)+"?x=1",cmd)).status,400);
+  assert.deepEqual((await Promise.all([post(path(a),cmd),post(path(a),cmd),post(path(a),cmd)])).map(r=>r.status).sort(),[200,200,201]);
+  const now=await roster(a);assert.equal(now.members.length,5);assert.equal(now.candidates.filter(c=>c.joined).length,1);
+  assert.deepEqual((await(await get(api+"/"+a+"/members?include=codex")).json()).members,before.members);
+  assert.equal((await roster(b)).members.length,4);
+  assert.deepEqual((await(await get(messages(a))).json()).messages,[]);
+  const literal=(await(await post(messages(a),{requestId:"literal",text:"@Grok (Mock)",targets:[]})).json()).messages;
+  assert.equal(literal.length,1);assert.equal(literal[0].kind,"human");
+  const send={requestId:"send",text:"合成テスト",targets:[grok.id,grok.id]};
+  const reply=(await(await post(messages(a),send)).json()).messages;
+  assert.deepEqual(reply.map(m=>m.senderId),["owner",grok.id]);assert.equal(reply[1].replyTo,reply[0].id);
+  assert.deepEqual(reply[1].targets,[]);assert.equal(reply[0].job,undefined);
+  assert.deepEqual((await(await post(messages(a),send)).json()).messages,reply);
+  assert.equal((await post(messages(b),send)).status,400);
+  const board=api+"/"+a+"/review-board";
+  assert.equal((await post(board+"/labels",{memberId:grok.id,label:"レビュー",revision:0})).status,200);
+  assert.equal((await post(board+"/requests",{requestId:"r",sourceId:reply[0].id,targetId:grok.id,type:"review"})).status,400);
+  for(const c of before.candidates)await post(path(a),{candidateId:c.id});
+  assert.equal((await roster(a)).members.length,8);assert.equal((await roster(b)).members.length,4);
+}));
+
+test("v3 migration preserves old history and operation IDs; joined Mock survives a second open",()=>temporary(async file=>{
+  let db=openStore(file),room,msg;
+  const send={requestId:"old",text:"保持",targets:[]};
+  try{room=db.createRoom(roomInput).room.id;msg=db.send(room,send).messages[0];}finally{db.close();}
+  const old=new DatabaseSync(file);
+  try{old.exec("DROP TABLE room_mock_guests; PRAGMA user_version=3");}finally{old.close();}
+  const member=room+":demo-muse";
+  db=openStore(file);
+  try{
+    assert.equal(db.roster(room).members.length,4);
+    assert.deepEqual(db.send(room,send).messages,[msg]);
+    assert.equal(db.joinMock(room,{candidateId:member}).duplicate,false);
+    db.reviews.setLabel(room,{memberId:member,label:"PM",revision:0});
+    assert.equal(db.send(room,{requestId:"new",text:"合成",targets:[member]}).messages[1].senderId,member);
+  }finally{db.close();}
+  db=openStore(file);
+  try{
+    assert.equal(db.joinMock(room,{candidateId:member}).duplicate,true);
+    assert.equal(db.roster(room).members.filter(m=>m.id===member).length,1);
+    const p=db.reviews.get(room).people.find(m=>m.id===member);
+    assert.equal(p.label,"PM");assert.equal(p.role,"guest-mock");
+    assert.deepEqual(db.history(room,0,4).messages.map(m=>m.senderId),["owner","owner",member]);
+    assert.deepEqual(db.send(room,send).messages,[msg]);
+  }finally{db.close();}
 }));

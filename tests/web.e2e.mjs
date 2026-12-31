@@ -262,6 +262,29 @@ try {
     await button(page,"以前のレビュー依頼を表示");
     await shown(board.getByText("完了",{exact:true}));assert.equal(await board.getByText("依頼中",{exact:true}).count(),21);
     await button(page,"閉じる");
+    // Join is an explicit room-scoped local action. Losing a committed response is recovered with a GET, not another POST.
+    await makeRoom(page,width,"Mock参加 "+width);
+    const invitedRoom=new URL(page.url()).hash.slice(1), guestUrl=origin+"/api/rooms/"+invitedRoom+"/mock-participants";
+    let joins=0;
+    await page.route(guestUrl,async route=>{
+      if(route.request().method()!=="POST")return route.continue();
+      joins++;assert.equal((await route.fetch()).status(),201);await route.abort("failed");
+    });
+    await button(page,"Mockを追加");
+    const invite=page.getByRole("dialog",{name:"Mockを部屋に追加"});
+    await shown(invite.getByText(/外部への送信はありません/));
+    await button(page,"Grok (Mock)を追加");await shown(invite.getByRole("alert"));await fits(page);
+    await button(page,"参加状況を読み直す");await shown(invite.getByText("参加済み",{exact:true}));
+    assert.equal(joins,1);await page.unroute(guestUrl);await button(page,"閉じる");
+    await edit.fill("合成の相談");await button(page,"宛先");
+    await list.getByRole("option",{name:"Grok (Mock)",exact:true}).click();await button(page,"送信");await count(page,2);
+    assert.match(await page.locator("ol li").last().innerText(),/Grok \(Mock\).*受け取り/);
+    await page.reload();await count(page,2);await button(page,"役割とレビュー");
+    await shown(board.getByRole("combobox",{name:"Grok (Mock)の役割",exact:true}));
+    assert.equal(await board.getByRole("combobox",{name:"レビューの宛先",exact:true}).locator('option').allTextContents().then(v=>v.some(x=>x.includes("Grok"))),false);
+    await button(page,"閉じる");await makeRoom(page,width,"他の部屋 "+width);await button(page,"宛先");
+    assert.equal(await list.getByRole("option",{name:"Grok (Mock)",exact:true}).count(),0);
+    await list.press("Escape");await fits(page);
     const r=await page.request.get(origin+"/manifest.webmanifest");assert.equal((await r.json()).display,"standalone");
     await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
     assert.deepEqual(await page.evaluate(async()=>({caches:await caches.keys(),storage:localStorage.length,session:sessionStorage.length})),

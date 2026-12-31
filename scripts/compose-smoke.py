@@ -67,11 +67,21 @@ def main():
         messages = request(path, {'requestId': 'compose-test-send', 'text': '合成の依頼', 'targets': [target]}, 201)['messages']
         check(len(messages) == 2 and messages[1]['kind'] == 'mock' and messages[1]['senderId'] == target and
               messages[1]['replyTo'] == messages[0]['id'], 'missing targeted Mock reply')
+        roster = '/api/rooms/' + room['id'] + '/mock-participants'
+        guest = next(c['id'] for c in request(roster)['candidates'] if c['name'] == 'Grok (Mock)')
+        check(not request(roster, {'candidateId': guest}, 201)['duplicate'], 'first join missing')
+        check(request(roster, {'candidateId': guest})['duplicate'], 'duplicate join changed state')
+        reply = request(path, {'requestId':'compose-guest-send','text':'試験','targets':[guest]}, 201)['messages']
+        check(len(reply) == 2 and reply[1]['senderId'] == guest and reply[1]['kind'] == 'mock' and
+              reply[1]['replyTo'] == reply[0]['id'], 'selected guest Mock did not respond')
+        messages += reply
         subprocess.run(compose + ['down'], check=True)
         subprocess.run(compose + ['up', '--wait', '--wait-timeout', '90'], check=True)
         check(request('/healthz') == {'ok': True, 'mode': 'mock-local'} and
               request('/api/rooms')['rooms'] == [room] and request(path)['messages'] == messages,
               'room/history not restored')
+        check(sum(m['id'] == guest for m in request(roster)['members']) == 1, 'Mock membership not restored')
+        print('PASS: room-scoped guest Mock join, duplicate, reply and persistence', flush=True)
         print('PASS: loopback, non-root, health, UI bundle, Mock reply, down/up and history', flush=True)
     finally:
         # Project/volume were absent before this run and have a fresh random name.

@@ -55,3 +55,5 @@
 .reviewRow{padding:var(--s2) 0;border-top:var(--border)}.reviewRow p{margin:var(--s1) 0}
 
 .thread{overflow-anchor:none}
+
+.guestRow{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);border-top:var(--border);padding:var(--s2) 0}

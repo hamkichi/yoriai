@@ -76,9 +76,13 @@ export function createHubServer(store, options={}) {
       }
       const job=/^\/api\/rooms\/([0-9a-f-]{36})\/jobs\/([0-9a-f-]{36})\/(approve|cancel)$/.exec(path);
       if(job && post && !url.search) return json(res,200,{job:store.act(job[1],job[2],job[3],await body(req))});
-      const route=/^\/api\/rooms\/([0-9a-f-]{36})\/(members|messages|manual-imports|history-window)$/.exec(path);
+      const route=/^\/api\/rooms\/([0-9a-f-]{36})\/(members|messages|manual-imports|history-window|mock-participants)$/.exec(path);
       if(!route) throw new HubError(404,"not_found");
       const [,id,resource]=route;
+      if(resource==="mock-participants" && !url.search) {
+        if(get)return json(res,200,store.roster(id));
+        const out=store.joinMock(id,await body(req));return json(res,out.duplicate?200:201,out);
+      }
       if(resource==="members" && get && (!url.search || url.search==="?include=codex")) {
         const members=store.members(id);
         // Older clients cannot approve asynchronous jobs.
