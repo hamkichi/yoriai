@@ -30,16 +30,16 @@ export const send = (room, input) => request(rooms + "/" + room + "/messages", i
 export const members = (room, signal) => request(rooms + "/" + room + "/members?include=codex", null, signal);
 export const jobAction = (room, id, action, input) =>
   request(rooms + "/" + room + "/jobs/" + id + "/" + action, input);
-export async function history(room, signal, after = 0) {
-  const all = [];
-
-  for (;;) {
-    const page = await request(rooms + "/" + room + "/messages?after=" + after + "&limit=100", null, signal);
-    all.push(...page.messages);
-    if (!page.hasMore) return all;
-    if (!(page.after > after)) throw new Failure("履歴を読み込めません。");
-    after = page.after;
-  }
+export function historyWindow(room,signal,before=null) {
+  return request(rooms+"/"+room+"/history-window?limit=50"+(before?"&before="+encodeURIComponent(before):""),null,signal);
+}
+// A job may be on an older loaded page. Refresh that exact row, not its entire suffix.
+export async function jobRows(room,signal,seq) {
+  const p=await request(rooms+"/"+room+"/messages?after="+(seq-1)+"&limit=1",null,signal);
+  const row=p.messages[0];
+  if(row?.seq!==seq || !row.job)throw new Failure("対象の依頼を読み込めません。");
+  if(!["completed","cancelled","failed","unknown"].includes(row.job.status))return [row];
+  return mergeMessages([row],(await historyWindow(room,signal)).messages);
 }
 // Job state only moves forward. A delayed or out-of-order history response
 // must never resurrect an older status (or an older approval offer) over a

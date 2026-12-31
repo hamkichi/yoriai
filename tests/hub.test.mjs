@@ -204,3 +204,33 @@ test("v2 migration preserves old imports; explicit pending/completed survive res
     assert.deepEqual(store.importReply(room,{requestId:"prior",text:"@codex 合成返信"}).messages,[before]);
   }finally{store.close();}
 }));
+
+
+test("keyset windows remain bounded, room-local and stable across appends and reopen",()=>temporary(async file=>{
+  let a,b,ids=[],reviews=[],hCursor,rCursor;
+  await fixture(file,async({get,post})=>{
+    a=api+"/"+(await(await post(api,roomInput)).json()).room.id;
+    b=api+"/"+(await(await post(api,{name:"別室",requestId:"other"})).json()).room.id;
+    async function add(i){return (await(await post(a+"/messages",{requestId:"m"+i,text:"資料"+i,targets:[]})).json()).messages[0].id;}
+    for(let i=0;i<8;i++)ids.push(await add(i));
+    async function review(i){return (await(await post(a+"/review-board/requests",{requestId:"r"+i,type:"review",sourceId:ids[0],targetId:a.split("/").pop()+":reviewer"})).json()).id;}
+    for(let i=0;i<6;i++)reviews.push(await review(i));
+    const h=await(await get(a+"/history-window?limit=3")).json(), r=await(await get(a+"/review-board?limit=2")).json();
+    assert.deepEqual(h.messages.map(x=>x.id),ids.slice(5));hCursor=h.nextBefore;
+    assert.deepEqual(r.reviews.map(x=>x.id),reviews.slice(4).reverse());rCursor=r.nextBefore;
+    assert.equal(r.reviews[0].sourceSeq,1);
+    await add(8);await review(6);
+    for(const [path,cursor] of [["history-window",hCursor],["review-board",rCursor]]) {
+      for(const q of ["before=bad","limit=0","limit=-1","limit=101","limit=99999999","limit=1&limit=2","before="+cursor+"&before="+cursor,"surprise=x"])
+        assert.equal((await get(a+"/"+path+"?"+q)).status,400,q);
+      assert.equal((await get(b+"/"+path+"?before="+cursor)).status,404);
+    }
+  });
+  await fixture(file,async({get})=>{
+    let hc=hCursor,rc=rCursor;const h=[],r=[];
+    while(hc){const p=await(await get(a+"/history-window?limit=3&before="+hc)).json();h.unshift(...p.messages.map(x=>x.id));hc=p.nextBefore;}
+    while(rc){const p=await(await get(a+"/review-board?limit=2&before="+rc)).json();r.push(...p.reviews.map(x=>x.id));rc=p.nextBefore;}
+    assert.deepEqual(h,ids.slice(0,5));assert.deepEqual(r,reviews.slice(0,4).reverse());
+    assert.deepEqual((await(await get(a+"/messages?after=2&limit=2")).json()).messages.map(x=>x.id),ids.slice(2,4));
+  });
+}));
