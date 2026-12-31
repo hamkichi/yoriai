@@ -12,19 +12,36 @@ const MAX_FRAME = 16384, MAX_BYTES = 65536, MAX_TEXT_BYTES = 4096;
 const failed = () => ({status:"unknown"});
 const request = (id,method,params) => ({jsonrpc:"2.0",id,method,params});
 
-function validJob(j) {
+const GOOGLE = "google-acp-fixture", GROK = "grok-acp-fixture";
+
+// Advertised IDs on the local test pipe are protocol data, not credentials.
+// Accept only the documented cached-session method; never select an API key.
+// The strict fixture profile rejects unknown, ambiguous or interactive records.
+function offersCachedSession(methods) {
+  if (!Array.isArray(methods) || methods.length < 1 || methods.length > 2) return false;
+  const ids = new Set();
+  for (const m of methods) {
+    if (!exact(m, ["id","name"]) || typeof m.name !== "string" || !m.name.trim() ||
+        m.name.length > 80 || !["cached_token","xai.api_key"].includes(m.id) || ids.has(m.id)) return false;
+    ids.add(m.id);
+  }
+  return ids.has("cached_token");
+}
+
+function validJob(j, agent) {
   return exact(j, ["id","conversation","agent","generation","text"]) &&
-    ident(j.id) && ident(j.conversation) && j.agent === "google-acp-fixture" &&
+    ident(j.id) && ident(j.conversation) && j.agent === agent &&
     Number.isSafeInteger(j.generation) && j.generation > 0 && texts.has(j.text);
 }
 function sameJob(a,b) {
-  return validJob(b) && ["id","conversation","agent","generation","text"].every(k=>a[k]===b[k]);
+  return validJob(b,a.agent) && ["id","conversation","agent","generation","text"].every(k=>a[k]===b[k]);
 }
 
 // A child-process-like local fixture is injected by tests. It receives no
 // user-controlled command, arguments, cwd, endpoint, account or environment.
 // Test state models a locally trusted fixture identity, NOT a provider probe.
-export function createSyntheticAcp({openFixture, readState, clock=Date.now, timeoutMs=2000,cancelTimeoutMs=timeoutMs}={}) {
+export function createSyntheticAcp({openFixture, readState, fixtureAgent=GOOGLE, clock=Date.now, timeoutMs=2000,cancelTimeoutMs=timeoutMs}={}) {
+  if (fixtureAgent!==GOOGLE && fixtureAgent!==GROK) throw new RangeError("unknown_fixture_agent");
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000 || !Number.isInteger(cancelTimeoutMs) || cancelTimeoutMs<1 || cancelTimeoutMs>30000)
     throw new RangeError("fixture_timeout");
   const offers = new Map(), used = new Set(), sessions = new Set(), active = new Map();
@@ -42,7 +59,7 @@ export function createSyntheticAcp({openFixture, readState, clock=Date.now, time
   }
   function review(job) {
     const e=epoch(), now=clock();
-    if (e===null || !Number.isSafeInteger(now) || !validJob(job) || used.has(job.id)) return null;
+    if (e===null || !Number.isSafeInteger(now) || !validJob(job,fixtureAgent) || used.has(job.id)) return null;
     for (const [id,t] of offers) if (t.expiresAt<=now) offers.delete(id);
     if (offers.has(job.id) || offers.size+used.size>=MAX_JOBS) return null;
     const t=Object.freeze({job:Object.freeze({...job}),epoch:e,issuedAt:now,expiresAt:now+600000});
@@ -51,7 +68,7 @@ export function createSyntheticAcp({openFixture, readState, clock=Date.now, time
   }
   function start(job,t) {
     const now=clock(), e=epoch();
-    if (e===null || !validJob(job) || !t || offers.get(job.id)!==t ||
+    if (e===null || !validJob(job,fixtureAgent) || !t || offers.get(job.id)!==t ||
         !sameJob(t.job,job) || t.epoch!==e || !Number.isSafeInteger(now) ||
         now<t.issuedAt || now>=t.expiresAt || used.has(job.id) || active.size>=MAX_ACTIVE)
       throw new Error("fixture_not_approved");
@@ -62,7 +79,7 @@ export function createSyntheticAcp({openFixture, readState, clock=Date.now, time
     const approved=()=>{
       const n=clock();return !closed && epoch()===t.epoch && Number.isSafeInteger(n) && n>=t.issuedAt && n<t.expiresAt;
     };
-    const turn=exchange(peer,t.job.text,approved,sessions,timeoutMs,cancelTimeoutMs);
+    const turn=exchange(peer,fixtureAgent,t.job.text,approved,sessions,timeoutMs,cancelTimeoutMs);
     active.set(t.job.id,turn);
     turn.result.then(()=>active.delete(t.job.id));
     return {result:turn.result,cancel:turn.cancel};
@@ -75,7 +92,7 @@ export function createSyntheticAcp({openFixture, readState, clock=Date.now, time
   return {review,start,close};
 }
 
-function exchange(peer,text,approved,sessions,timeoutMs,cancelTimeoutMs) {
+function exchange(peer,fixtureAgent,text,approved,sessions,timeoutMs,cancelTimeoutMs) {
   let phase="init", sid, tail=Buffer.alloc(0), bytes=0, textBytes=0, answer="";
   let cancelSent=false, denied=false, invalidRequest=false, terminal, done=false, resolve;
   const seenRequests=new Set(), decoder=new TextDecoder("utf-8",{fatal:true});
@@ -97,6 +114,9 @@ function exchange(peer,text,approved,sessions,timeoutMs,cancelTimeoutMs) {
     try {write({jsonrpc:"2.0",method:"session/cancel",params:{sessionId:sid}});}
     catch {abort();return false;}
     return true; // notification sent, not confirmation
+  }
+  function newSession() {
+    phase="new";write(request(2,"session/new",{cwd:"/synthetic-room",mcpServers:[]}));
   }
   function incoming(m) {
     ok(!terminal && object(m) && m.jsonrpc==="2.0");
@@ -128,8 +148,17 @@ function exchange(peer,text,approved,sessions,timeoutMs,cancelTimeoutMs) {
     if(phase==="init"){
       ok(m.id===1 && exact(m.result,["protocolVersion","agentCapabilities","authMethods"]) &&
         m.result.protocolVersion===1 && exact(m.result.agentCapabilities,[]) &&
-        Array.isArray(m.result.authMethods) && m.result.authMethods.length===0);
-      phase="new";write(request(2,"session/new",{cwd:"/synthetic-room",mcpServers:[]}));return;
+        Array.isArray(m.result.authMethods) && approved());
+      if(fixtureAgent===GROK){
+        ok(offersCachedSession(m.result.authMethods));
+        phase="auth";write(request(4,"authenticate",{methodId:"cached_token",_meta:{headless:true}}));return;
+      }
+      ok(m.result.authMethods.length===0);
+      newSession();return;
+    }
+    if(phase==="auth"){
+      ok(m.id===4 && exact(m.result,[]) && approved());
+      newSession();return;
     }
     if(phase==="new"){
       ok(m.id===2 && exact(m.result,["sessionId"]) && ident(m.result.sessionId) &&
